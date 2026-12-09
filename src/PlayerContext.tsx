@@ -26,7 +26,6 @@ import {
 } from './playbackLifecycle';
 import { dispatchPlayback, PlaybackController, PlaybackEffect } from './playbackSession';
 import { previousFromHistory, pushPlayHistory } from './playerHistory';
-import { nextShuffledIndex, rememberTrack } from './playerShuffle';
 import {
   clearPlaybackSnapshot,
   readPlaybackSnapshot,
@@ -106,7 +105,6 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const indexRef = useRef(0);
   const shuffleRef = useRef(shuffle);
   const repeatRef = useRef(repeat);
-  const recentRef = useRef<number[]>([]);
   const playedRef = useRef<Set<number>>(new Set());
   const historyRef = useRef<number[]>([]);
   const loadRef = useRef<(tracks: Track[], start: number, autoplay: boolean, position?: number) => void>(() => undefined);
@@ -257,7 +255,6 @@ export const PlayerProvider: React.FC = ({ children }) => {
     setDuration(0);
     queueRef.current = playable;
     indexRef.current = start;
-    recentRef.current = rememberTrack(recentRef.current, track.id);
     playedRef.current.add(track.id);
     dispatchRef.current(effects);
     persistSnapshotRef.current(true);
@@ -286,33 +283,30 @@ export const PlayerProvider: React.FC = ({ children }) => {
       replayCurrent();
       return;
     }
-    if (fromEnded && shuffleRef.current && repeatRef.current === 'all') {
+    // Pressing Next always moves on and wraps around, whatever the repeat mode;
+    // a song ending on its own follows the repeat mode.
+    const repeatMode: RepeatMode = fromEnded ? repeatRef.current : 'all';
+    if (shuffleRef.current && repeatMode === 'all') {
       const hasUnplayed = items.some((track, i) => i !== fromIndex && !playedRef.current.has(track.id));
       if (!hasUnplayed) playedRef.current = new Set();
     }
-    if (fromEnded) {
-      const nextIndex = nextIndexOnEnd({
-        length: items.length,
-        current: fromIndex,
-        ids: items.map((track) => track.id),
-        playedIds: Array.from(playedRef.current),
-        shuffle: shuffleRef.current,
-        repeat: repeatRef.current,
-      });
-      if (nextIndex == null) {
-        sessionRef.current.noteEnded();
-        setPlaying(false);
-        persistSnapshotRef.current(true);
-        syncNowPlayingRef.current(true);
-        return;
-      }
-      historyRef.current = pushPlayHistory(historyRef.current, fromIndex);
-      loadRef.current(items, nextIndex, true);
+    // Next and automatic advance share one shuffle pool, so every song in the
+    // queue plays once before any song repeats.
+    const nextIndex = nextIndexOnEnd({
+      length: items.length,
+      current: fromIndex,
+      ids: items.map((track) => track.id),
+      playedIds: Array.from(playedRef.current),
+      shuffle: shuffleRef.current,
+      repeat: repeatMode,
+    });
+    if (nextIndex == null) {
+      sessionRef.current.noteEnded();
+      setPlaying(false);
+      persistSnapshotRef.current(true);
+      syncNowPlayingRef.current(true);
       return;
     }
-    const nextIndex = shuffleRef.current
-      ? nextShuffledIndex(items.length, fromIndex, items.map((track) => track.id), recentRef.current)
-      : (fromIndex + 1) % items.length;
     historyRef.current = pushPlayHistory(historyRef.current, fromIndex);
     loadRef.current(items, nextIndex, true);
   }, [replayCurrent]);
@@ -461,7 +455,6 @@ export const PlayerProvider: React.FC = ({ children }) => {
       historyRef.current = [];
     }
     playedRef.current = new Set();
-    recentRef.current = [];
     pendingPlayRef.current = false;
     load(playable, startIndex, true);
   }, [load]);
@@ -635,7 +628,6 @@ export const PlayerProvider: React.FC = ({ children }) => {
     setDuration(0);
     queueRef.current = [];
     indexRef.current = 0;
-    recentRef.current = [];
     playedRef.current = new Set();
     historyRef.current = [];
     pendingPlayRef.current = false;
