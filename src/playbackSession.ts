@@ -45,6 +45,8 @@ export class PlaybackController {
   unlocked = false;
   loading = false;
   hasStarted = false;
+  /** The current source has reported its own metadata (not the previous song's). */
+  metadataReady = false;
   private token = 0;
   liveToken = 0;
 
@@ -84,6 +86,7 @@ export class PlaybackController {
     this.busy = false;
     this.wantPlaying = autoplay;
     this.hasStarted = false;
+    this.metadataReady = false;
     if (!autoplay) {
       this.loading = false;
       return [{ type: 'show-paused' }];
@@ -109,11 +112,20 @@ export class PlaybackController {
 
   holdSourceChange(): void {
     this.hasStarted = false;
+    this.metadataReady = false;
     this.loading = true;
+  }
+
+  noteMetadata(duration: number): void {
+    if (duration > 0) this.metadataReady = true;
   }
 
   noteSample(sample: { paused: boolean; currentTime: number; duration: number; startAtZero: boolean }): void {
     if (this.loading || sample.paused) return;
+    // Until the new song's metadata arrives, Android still reports the previous
+    // song's position and length. Judging "started" from those lets a stale or
+    // carried-over end skip the new song before it plays.
+    if (!this.metadataReady) return;
     if (!(sample.duration > 0)) return;
     if (sample.startAtZero && sample.currentTime > 1) return;
     const lead = Math.min(1, sample.duration / 2);

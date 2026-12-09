@@ -21,6 +21,7 @@ import {
   shouldApplyRemoteTransport,
   shouldIgnoreInterrupt,
   shouldIgnoreRemoteSkip,
+  shouldRestartUnplayedSong,
   shouldRestorePlayback,
   shouldRewindStalePosition,
 } from './playbackLifecycle';
@@ -138,6 +139,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const lastTrackChangeAt = useRef(0);
   const lastLocalNextAt = useRef(0);
   const startAtZeroRef = useRef(false);
+  const carriedEndRestartsRef = useRef(0);
 
   useEffect(() => {
     sessionKeyRef.current = sessionKey;
@@ -244,6 +246,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     interruptedRef.current = false;
     pendingSeekRef.current = position > 0 ? position : 0;
     startAtZeroRef.current = !(position > 0);
+    carriedEndRestartsRef.current = 0;
     lastTrackChangeAt.current = Date.now();
     if (autoplay) lastPlayCommandAt.current = Date.now();
     const effects = sessionRef.current.armLoad(autoplay);
@@ -348,6 +351,25 @@ export const PlayerProvider: React.FC = ({ children }) => {
         duration: Number.isFinite(audio.duration) ? audio.duration : 0,
         ended: Boolean(audio.ended),
       }) === 'ignore') {
+        if (shouldRestartUnplayedSong({
+          wantPlaying: sessionRef.current.wantPlaying,
+          hasStarted: sessionRef.current.hasStarted,
+          startAtZero: startAtZeroRef.current,
+          metadataReady: sessionRef.current.metadataReady,
+          ended: Boolean(audio.ended),
+          restarts: carriedEndRestartsRef.current,
+        })) {
+          carriedEndRestartsRef.current += 1;
+          try {
+            audio.currentTime = 0;
+          } catch (error) {
+            // The play below still restarts a finished song from the beginning.
+          }
+          setCurrentTime(0);
+          lastPlayCommandAt.current = Date.now();
+          dispatchRef.current(sessionRef.current.requestPlay(Date.now()));
+          return;
+        }
         notePosition();
         return;
       }
@@ -389,6 +411,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
       syncNowPlayingRef.current(false);
     };
     const onLoaded = () => {
+      sessionRef.current.noteMetadata(Number.isFinite(audio.duration) ? audio.duration : 0);
       applyPendingSeek(audio);
       notePosition();
       syncTimes(audio);

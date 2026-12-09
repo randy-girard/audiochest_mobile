@@ -14,6 +14,7 @@ import {
   shouldIgnorePlayRejection,
   shouldIgnoreRemoteSkip,
   shouldIssuePlay,
+  shouldRestartUnplayedSong,
   shouldRestorePlayback,
   shouldResumeAfterIgnoredPause,
   shouldRewindStalePosition,
@@ -337,6 +338,33 @@ describe('decideEndedEvent when a file ends early', () => {
     expect(decideEndedEvent({
       wantPlaying: true, duration: 180, currentTime: 180, loading: false, hasStarted: false, ended: true,
     })).toBe('ignore');
+  });
+});
+
+describe('shouldRestartUnplayedSong', () => {
+  const carried = {
+    wantPlaying: true,
+    hasStarted: false,
+    startAtZero: true,
+    metadataReady: true,
+    ended: true,
+    restarts: 0,
+  };
+
+  it('restarts a new song that began past its own end instead of skipping it', () => {
+    expect(shouldRestartUnplayedSong(carried)).toBe(true);
+  });
+
+  it('leaves real ends, stale events and paused players alone', () => {
+    expect(shouldRestartUnplayedSong({ ...carried, hasStarted: true })).toBe(false);
+    expect(shouldRestartUnplayedSong({ ...carried, metadataReady: false })).toBe(false);
+    expect(shouldRestartUnplayedSong({ ...carried, ended: false })).toBe(false);
+    expect(shouldRestartUnplayedSong({ ...carried, wantPlaying: false })).toBe(false);
+    expect(shouldRestartUnplayedSong({ ...carried, startAtZero: false })).toBe(false);
+  });
+
+  it('gives up after a couple of tries so a broken file cannot loop forever', () => {
+    expect(shouldRestartUnplayedSong({ ...carried, restarts: 2 })).toBe(false);
   });
 });
 

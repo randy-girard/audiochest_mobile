@@ -254,12 +254,14 @@ describe('android track advance', () => {
 
     controller.armLoad(true);
     controller.onTransportEvent({ paused: false, seeking: false });
+    controller.noteMetadata(180);
     controller.noteSample({ paused: false, currentTime: 4, duration: 180, startAtZero: false });
     finish(180, 180);
     finish(180, 180);
     expect(advances).toEqual([1]);
 
     controller.onTransportEvent({ paused: false, seeking: false });
+    controller.noteMetadata(200);
     controller.noteSample({ paused: false, currentTime: 0.2, duration: 200, startAtZero: true });
     finish(200, 200);
     expect(advances).toEqual([1, 2]);
@@ -276,5 +278,21 @@ describe('android track advance', () => {
     expect(controller.hasStarted).toBe(false);
     expect(controller.acceptEnded({ duration: 180, currentTime: 180 })).toBe('ignore');
     expect(controller.acceptEnded({ duration: 180, currentTime: 25 })).toBe('ignore');
+  });
+
+  it('does not count a new song as started from the previous song\'s position and length', () => {
+    // Android reports the old song's length until the new metadata arrives, and a
+    // rewind to 0 reads back before it takes effect. Marking the song started then
+    // let the carried-over end of a shorter song skip straight past it.
+    const controller = new PlaybackController();
+    controller.armLoad(true);
+    controller.onTransportEvent({ paused: false, seeking: false });
+    controller.noteSample({ paused: false, currentTime: 0.1, duration: 240, startAtZero: true });
+    expect(controller.hasStarted).toBe(false);
+    expect(controller.acceptEnded({ duration: 150, currentTime: 150, ended: true })).toBe('ignore');
+
+    controller.noteMetadata(150);
+    controller.noteSample({ paused: false, currentTime: 0.3, duration: 150, startAtZero: true });
+    expect(controller.hasStarted).toBe(true);
   });
 });

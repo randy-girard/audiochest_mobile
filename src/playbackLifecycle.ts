@@ -184,6 +184,28 @@ export function decideEndedEvent(input: {
   return 'advance';
 }
 
+export const CARRIED_END_RESTART_LIMIT = 2;
+
+/**
+ * Android can start a new song at the previous song's position. When the new
+ * song is shorter than that, it finishes at once without ever playing. That
+ * end must restart the song from 0, not skip to the one after it.
+ */
+export function shouldRestartUnplayedSong(input: {
+  wantPlaying: boolean;
+  hasStarted: boolean;
+  startAtZero: boolean;
+  metadataReady: boolean;
+  ended: boolean;
+  restarts: number;
+  limit?: number;
+}): boolean {
+  const limit = input.limit == null ? CARRIED_END_RESTART_LIMIT : input.limit;
+  if (!input.wantPlaying || input.hasStarted || !input.startAtZero) return false;
+  if (!input.metadataReady || !input.ended) return false;
+  return input.restarts < limit;
+}
+
 export function shouldRewindStalePosition(input: {
   startAtZero: boolean;
   hasStarted: boolean;
