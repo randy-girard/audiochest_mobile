@@ -12,6 +12,7 @@ import {
 export interface MediaSnap {
   paused: boolean;
   seeking: boolean;
+  ended?: boolean;
 }
 
 export interface PlaybackElement {
@@ -224,6 +225,7 @@ export class PlaybackController {
     if (shouldResumeAfterIgnoredPause({
       decision,
       paused: media.paused,
+      ended: media.ended,
       wantPlaying: this.wantPlaying,
       loading: this.loading,
       seeking: media.seeking,

@@ -148,6 +148,7 @@ export function shouldIssuePlay(input: {
 export function shouldResumeAfterIgnoredPause(input: {
   decision: PauseDecision;
   paused: boolean;
+  ended?: boolean;
   wantPlaying: boolean;
   loading: boolean;
   seeking: boolean;
@@ -156,6 +157,9 @@ export function shouldResumeAfterIgnoredPause(input: {
   seekingRetryLimit?: number;
 }): boolean {
   if (input.decision !== 'ignore' || !input.paused || !input.wantPlaying || input.loading) return false;
+  // A finished song pauses itself just before `ended` fires. Calling play()
+  // here would rewind and restart it, so `ended` would never advance the queue.
+  if (input.ended) return false;
   const limit = input.seeking
     ? (input.seekingRetryLimit == null ? SEEK_PLAY_RETRY_LIMIT : input.seekingRetryLimit)
     : (input.retryLimit == null ? PLAY_RETRY_LIMIT : input.retryLimit);

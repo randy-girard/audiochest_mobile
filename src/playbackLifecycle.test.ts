@@ -229,6 +229,23 @@ describe('decidePlaySettlement', () => {
   });
 });
 
+describe('shouldResumeAfterIgnoredPause at the end of a song', () => {
+  it('lets a finished song stay finished so ended can advance the queue', () => {
+    const paused = {
+      decision: 'ignore' as const,
+      paused: true,
+      wantPlaying: true,
+      loading: false,
+      seeking: false,
+      retries: 0,
+    };
+    // Chromium pauses a finished song just before firing ended. Resuming it
+    // here restarts the same song and the queue never moves on.
+    expect(shouldResumeAfterIgnoredPause({ ...paused, ended: true })).toBe(false);
+    expect(shouldResumeAfterIgnoredPause({ ...paused, ended: false })).toBe(true);
+  });
+});
+
 describe('nextPlaybackStep', () => {
   it('plays a paused track once the seek has finished', () => {
     expect(nextPlaybackStep({ wantPlaying: true, paused: true, seeking: false })).toBe('play');

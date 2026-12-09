@@ -364,6 +364,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
       const outcome = sessionRef.current.onTransportEvent({
         paused: audio.paused,
         seeking: Boolean(audio.seeking),
+        ended: Boolean(audio.ended),
       });
       notePosition();
       if (outcome.decision === 'playing') {
