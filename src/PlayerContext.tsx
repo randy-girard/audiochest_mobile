@@ -565,8 +565,11 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const prev = useCallback(() => {
     const audio = audioRef.current;
     const items = queueRef.current.filter((track) => track.id);
+    // Right after a song change Android can still report the previous song's
+    // position; that must not turn Previous into "restart this song".
+    const holdingStart = startAtZeroRef.current && !sessionRef.current.hasStarted;
     const action = previousFromHistory({
-      currentTime: audio ? audio.currentTime || 0 : 0,
+      currentTime: audio && !holdingStart ? audio.currentTime || 0 : 0,
       currentIndex: indexRef.current,
       history: historyRef.current,
       length: items.length,
@@ -600,7 +603,8 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const seekBy = useCallback((delta: number) => {
     const audio = audioRef.current;
     if (!audio) return;
-    const current = audio.currentTime || 0;
+    const holdingStart = startAtZeroRef.current && !sessionRef.current.hasStarted;
+    const current = holdingStart ? 0 : audio.currentTime || 0;
     const max = Number.isFinite(audio.duration) ? audio.duration : Math.max(0, current + delta);
     const nextTime = Math.max(0, Math.min(current + delta, max || 0));
     startAtZeroRef.current = false;
