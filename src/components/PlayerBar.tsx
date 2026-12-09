@@ -1,4 +1,4 @@
-import { IonButton, IonIcon } from '@ionic/react';
+import { IonButton, IonIcon, IonToast } from '@ionic/react';
 import { pause, play, playSkipBack, playSkipForward, repeat, shuffle } from 'ionicons/icons';
 import React, { useLayoutEffect, useState } from 'react';
 import { usePlayer } from '../PlayerContext';
@@ -85,6 +85,14 @@ const PlayerBar: React.FC = () => {
 
   return (
     <div className="player-bar" style={tabOffset === null ? undefined : { bottom: tabOffset }}>
+      <IonToast
+        isOpen={Boolean(player.playbackError)}
+        message={player.playbackError || ''}
+        color="danger"
+        position="top"
+        buttons={[{ text: 'Dismiss', role: 'cancel' }]}
+        onDidDismiss={player.dismissPlaybackError}
+      />
       <div className="player-bar-inner">
         <div className="player-title">{player.title}</div>
         <div className="player-progress">

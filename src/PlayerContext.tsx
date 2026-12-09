@@ -26,6 +26,14 @@ import {
   shouldRewindStalePosition,
 } from './playbackLifecycle';
 import { dispatchPlayback, PlaybackController, PlaybackEffect } from './playbackSession';
+import {
+  failureFromMediaError,
+  isPlaybackProgress,
+  PlaybackFailure,
+  resumePointAfterFailure,
+  STALL_TIMEOUT_MS,
+  stalledFailure,
+} from './playbackFailure';
 import { previousFromHistory, pushPlayHistory } from './playerHistory';
 import {
   clearPlaybackSnapshot,
@@ -87,6 +95,9 @@ interface PlayerContextValue {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   stop: () => void;
+  /** Set when the current song failed to load or play; cleared once it plays. */
+  playbackError: string | null;
+  dismissPlaybackError: () => void;
 }
 
 const PlayerContext = createContext<PlayerContextValue | undefined>(undefined);
@@ -140,6 +151,14 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const lastLocalNextAt = useRef(0);
   const startAtZeroRef = useRef(false);
   const carriedEndRestartsRef = useRef(0);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  // The element is really producing sound (not just asked to play).
+  const audiblePlayingRef = useRef(false);
+  const lastProgressTimeRef = useRef(0);
+  const stallTimerRef = useRef(0);
+  // The song that failed and where to pick it up again when play is pressed.
+  const failedRef = useRef<{ index: number; position: number } | null>(null);
+  const failRef = useRef<(failure: PlaybackFailure) => void>(() => undefined);
 
   useEffect(() => {
     sessionKeyRef.current = sessionKey;
@@ -218,8 +237,13 @@ export const PlayerProvider: React.FC = ({ children }) => {
 
   dispatchRef.current = (effects) => {
     dispatchPlayback(sessionRef.current, effects, audioRef.current, {
-      showPlaying: () => setPlaying(true),
-      showPaused: () => setPlaying(false),
+      // The button only shows "playing" once sound is actually coming out, so a
+      // song that is still loading (or never loads) can be started again.
+      showPlaying: () => setPlaying(audiblePlayingRef.current),
+      showPaused: () => {
+        audiblePlayingRef.current = false;
+        setPlaying(false);
+      },
       schedule: (generation, delay) => {
         clearPlayRetry();
         const run = () => {
@@ -235,6 +259,30 @@ export const PlayerProvider: React.FC = ({ children }) => {
     });
   };
 
+  const clearStallWatch = useCallback(() => {
+    if (!stallTimerRef.current) return;
+    window.clearTimeout(stallTimerRef.current);
+    stallTimerRef.current = 0;
+  }, []);
+
+  const armStallWatch = useCallback(() => {
+    clearStallWatch();
+    stallTimerRef.current = window.setTimeout(() => {
+      stallTimerRef.current = 0;
+      if (!sessionRef.current.wantPlaying || audiblePlayingRef.current) return;
+      failRef.current(stalledFailure());
+    }, STALL_TIMEOUT_MS);
+  }, [clearStallWatch]);
+
+  const markAudible = useCallback(() => {
+    clearStallWatch();
+    if (failedRef.current) failedRef.current = null;
+    setPlaybackError(null);
+    if (audiblePlayingRef.current) return;
+    audiblePlayingRef.current = true;
+    if (sessionRef.current.wantPlaying) setPlaying(true);
+  }, [clearStallWatch]);
+
   const load = useCallback((tracks: Track[], start: number, autoplay: boolean, position = 0) => {
     const api = clientRef.current;
     if (!api) return;
@@ -247,6 +295,12 @@ export const PlayerProvider: React.FC = ({ children }) => {
     pendingSeekRef.current = position > 0 ? position : 0;
     startAtZeroRef.current = !(position > 0);
     carriedEndRestartsRef.current = 0;
+    audiblePlayingRef.current = false;
+    lastProgressTimeRef.current = position > 0 ? position : 0;
+    failedRef.current = null;
+    setPlaybackError(null);
+    if (autoplay) armStallWatch();
+    else clearStallWatch();
     lastTrackChangeAt.current = Date.now();
     if (autoplay) lastPlayCommandAt.current = Date.now();
     const effects = sessionRef.current.armLoad(autoplay);
@@ -262,7 +316,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     dispatchRef.current(effects);
     persistSnapshotRef.current(true);
     syncNowPlayingRef.current(true);
-  }, []);
+  }, [armStallWatch, clearStallWatch]);
 
   loadRef.current = load;
 
@@ -403,9 +457,35 @@ export const PlayerProvider: React.FC = ({ children }) => {
       persistSnapshotRef.current(true);
       syncNowPlayingRef.current(true);
     };
+    const noteProgress = () => {
+      const time = audio.currentTime || 0;
+      if (isPlaybackProgress({
+        paused: audio.paused,
+        metadataReady: sessionRef.current.metadataReady,
+        previousTime: lastProgressTimeRef.current,
+        currentTime: time,
+      })) markAudible();
+      lastProgressTimeRef.current = time;
+    };
+    const onPlaying = () => {
+      if (!audio.paused && sessionRef.current.metadataReady && sessionRef.current.wantPlaying) markAudible();
+    };
+    const onWaiting = () => {
+      // Buffering mid-song: give the connection a while before calling it failed.
+      if (!sessionRef.current.wantPlaying) return;
+      audiblePlayingRef.current = false;
+      armStallWatch();
+    };
+    const onError = () => {
+      // Only errors for the song we are on; a new src clears `audio.error`.
+      if (!audio.error || !audio.src || !queueRef.current.length) return;
+      const failure = failureFromMediaError(audio.error.code);
+      if (failure) failRef.current(failure);
+    };
     const onTime = () => {
       applyPendingSeek(audio);
       notePosition();
+      noteProgress();
       syncTimes(audio);
       persistSnapshotRef.current(false);
       syncNowPlayingRef.current(false);
@@ -436,6 +516,10 @@ export const PlayerProvider: React.FC = ({ children }) => {
     };
     audio.addEventListener('canplay', onLoaded);
     audio.addEventListener('seeked', onSeeked);
+    audio.addEventListener('playing', onPlaying);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('stalled', onWaiting);
+    audio.addEventListener('error', onError);
     return () => {
       persistSnapshotRef.current(true);
       if (playRetryTimer.current) {
@@ -452,10 +536,18 @@ export const PlayerProvider: React.FC = ({ children }) => {
       audio.removeEventListener('durationchange', onTime);
       audio.removeEventListener('canplay', onLoaded);
       audio.removeEventListener('seeked', onSeeked);
+      audio.removeEventListener('playing', onPlaying);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('stalled', onWaiting);
+      audio.removeEventListener('error', onError);
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = 0;
+      }
       audio.remove();
       audioRef.current = null;
     };
-  }, [applyPendingSeek, playNextFrom, syncTimes]);
+  }, [applyPendingSeek, armStallWatch, markAudible, playNextFrom, syncTimes]);
 
   const restoreSnapshot = useCallback((autoplay: boolean) => {
     const key = sessionKeyRef.current;
@@ -496,21 +588,56 @@ export const PlayerProvider: React.FC = ({ children }) => {
     pendingPlayRef.current = false;
     interruptedRef.current = false;
     clearPlayRetry();
+    const failed = failedRef.current;
+    if (failed || audio.error) {
+      // A failed element will not play again by itself: load the song afresh
+      // and pick up where it stopped.
+      const index = failed ? failed.index : indexRef.current;
+      const position = failed ? failed.position : resumePointAfterFailure(
+        audio.currentTime || 0,
+        Number.isFinite(audio.duration) ? audio.duration : 0,
+      );
+      loadRef.current(queueRef.current, index, true, position);
+      return;
+    }
+    if (!audiblePlayingRef.current) armStallWatch();
     dispatchRef.current(sessionRef.current.requestPlay(now));
     persistSnapshotRef.current(true);
     syncNowPlayingRef.current(true);
-  }, [clearPlayRetry, restoreSnapshot]);
+  }, [armStallWatch, clearPlayRetry, restoreSnapshot]);
 
   const pause = useCallback(() => {
     const now = Date.now();
     lastPauseCommandAt.current = now;
     clearPlayRetry();
+    clearStallWatch();
     interruptedRef.current = false;
     pendingPlayRef.current = false;
     dispatchRef.current(sessionRef.current.requestPause(now));
     persistSnapshotRef.current(true);
     syncNowPlayingRef.current(true);
-  }, [clearPlayRetry]);
+  }, [clearPlayRetry, clearStallWatch]);
+
+  failRef.current = (failure: PlaybackFailure) => {
+    const audio = audioRef.current;
+    const now = Date.now();
+    clearStallWatch();
+    clearPlayRetry();
+    // Pick up where the song stopped; a song that never started keeps its
+    // requested start (e.g. a restored position).
+    const reached = sessionRef.current.hasStarted && audio ? audio.currentTime || 0 : pendingSeekRef.current;
+    const length = audio && Number.isFinite(audio.duration) ? audio.duration : 0;
+    failedRef.current = { index: indexRef.current, position: resumePointAfterFailure(reached, length) };
+    lastPauseCommandAt.current = now;
+    interruptedRef.current = false;
+    pendingPlayRef.current = false;
+    dispatchRef.current(sessionRef.current.requestPause(now));
+    setPlaybackError(failure.message);
+    persistSnapshotRef.current(true);
+    syncNowPlayingRef.current(true);
+  };
+
+  const dismissPlaybackError = useCallback(() => setPlaybackError(null), []);
 
   const interrupt = useCallback(() => {
     if (shouldIgnoreInterrupt({
@@ -530,6 +657,12 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const toggle = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !queueRef.current.length) return;
+    // The button shows Play while a song is loading or has failed; pressing it
+    // then must (re)start the song, not pause the pending attempt.
+    if (!audiblePlayingRef.current && (sessionRef.current.wantPlaying || failedRef.current || audio.error)) {
+      play();
+      return;
+    }
     const now = Date.now();
     const effects = sessionRef.current.requestToggle(now, {
       paused: audio.paused,
@@ -545,10 +678,11 @@ export const PlayerProvider: React.FC = ({ children }) => {
       pendingPlayRef.current = false;
     }
     clearPlayRetry();
+    if (!effects.some((effect) => effect.type === 'pause')) armStallWatch();
     dispatchRef.current(effects);
     persistSnapshotRef.current(true);
     syncNowPlayingRef.current(true);
-  }, [clearPlayRetry]);
+  }, [armStallWatch, clearPlayRetry, play]);
 
   const next = useCallback(() => {
     const now = Date.now();
@@ -640,6 +774,10 @@ export const PlayerProvider: React.FC = ({ children }) => {
     interruptedRef.current = false;
     pendingPlayRef.current = false;
     dispatchRef.current(sessionRef.current.requestPause(now));
+    clearStallWatch();
+    failedRef.current = null;
+    audiblePlayingRef.current = false;
+    setPlaybackError(null);
     sessionRef.current.holdSourceChange();
     startAtZeroRef.current = false;
     if (audio) {
@@ -661,7 +799,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     pendingRemoteRef.current = null;
     clearPlaybackSnapshot(window.localStorage);
     syncNowPlayingRef.current(true);
-  }, [clearPlayRetry]);
+  }, [clearPlayRetry, clearStallWatch]);
 
   useEffect(() => {
     if (!sessionKey) {
@@ -873,7 +1011,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
     toggleShuffle,
     cycleRepeat,
     stop,
-  }), [queue, index, playing, current, currentTime, duration, shuffle, repeat, playTracks, toggle, next, prev, seek, toggleShuffle, cycleRepeat, stop]);
+    playbackError,
+    dismissPlaybackError,
+  }), [queue, index, playing, current, currentTime, duration, shuffle, repeat, playTracks, toggle, next, prev, seek, toggleShuffle, cycleRepeat, stop, playbackError, dismissPlaybackError]);
 
   return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
 };
