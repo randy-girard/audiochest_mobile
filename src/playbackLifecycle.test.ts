@@ -323,6 +323,23 @@ describe('decideEndedEvent', () => {
   });
 });
 
+describe('decideEndedEvent when a file ends early', () => {
+  it('advances when the element reports the started song finished short of its length', () => {
+    expect(decideEndedEvent({
+      wantPlaying: true, duration: 180, currentTime: 170, loading: false, hasStarted: true, ended: true,
+    })).toBe('advance');
+  });
+
+  it('still ignores a stale ended for a song that is loading or has not started', () => {
+    expect(decideEndedEvent({
+      wantPlaying: true, duration: 180, currentTime: 180, loading: true, hasStarted: false, ended: true,
+    })).toBe('ignore');
+    expect(decideEndedEvent({
+      wantPlaying: true, duration: 180, currentTime: 180, loading: false, hasStarted: false, ended: true,
+    })).toBe('ignore');
+  });
+});
+
 describe('shouldRewindStalePosition', () => {
   it('pulls a new song back to the start when it is still at the previous position', () => {
     expect(shouldRewindStalePosition({ startAtZero: true, hasStarted: false, currentTime: 176 })).toBe(true);

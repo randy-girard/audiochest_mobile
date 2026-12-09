@@ -172,9 +172,13 @@ export function decideEndedEvent(input: {
   currentTime?: number;
   loading?: boolean;
   hasStarted?: boolean;
+  ended?: boolean;
 }): 'advance' | 'ignore' {
   if (input.loading) return 'ignore';
   if (input.hasStarted === false) return 'ignore';
+  // The element says the song that started really finished. Trust it even when
+  // the file ended short of its reported length (common with VBR MP3s).
+  if (input.ended) return 'advance';
   if (!(input.duration > 0)) return 'ignore';
   if (input.currentTime != null && input.currentTime < input.duration - 1) return 'ignore';
   return 'advance';

@@ -352,6 +352,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
       if (sessionRef.current.acceptEnded({
         currentTime,
         duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+        ended: Boolean(audio.ended),
       }) === 'ignore') {
         notePosition();
         return;

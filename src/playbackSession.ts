@@ -120,8 +120,9 @@ export class PlaybackController {
     if (sample.currentTime + lead < sample.duration) this.hasStarted = true;
   }
 
-  acceptEnded(sample: { currentTime: number; duration: number }): 'advance' | 'ignore' {
+  acceptEnded(sample: { currentTime: number; duration: number; ended?: boolean }): 'advance' | 'ignore' {
     return decideEndedEvent({
+      ended: sample.ended,
       wantPlaying: this.wantPlaying,
       duration: sample.duration,
       currentTime: sample.currentTime,
