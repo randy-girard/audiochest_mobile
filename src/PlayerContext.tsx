@@ -34,6 +34,7 @@ import {
   STALL_TIMEOUT_MS,
   stalledFailure,
 } from './playbackFailure';
+import { logPlayback } from './playbackLog';
 import { previousFromHistory, pushPlayHistory } from './playerHistory';
 import {
   clearPlaybackSnapshot,
@@ -262,6 +263,11 @@ export const PlayerProvider: React.FC = ({ children }) => {
     });
   };
 
+  const currentId = () => {
+    const track = queueRef.current[indexRef.current];
+    return track ? track.id : 0;
+  };
+
   const clearStallWatch = useCallback(() => {
     if (!stallTimerRef.current) return;
     window.clearTimeout(stallTimerRef.current);
@@ -273,6 +279,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     stallTimerRef.current = window.setTimeout(() => {
       stallTimerRef.current = 0;
       if (!sessionRef.current.wantPlaying || audiblePlayingRef.current) return;
+      logPlayback('stalled', { id: currentId(), time: audioRef.current ? audioRef.current.currentTime : 0 });
       failRef.current(stalledFailure());
     }, STALL_TIMEOUT_MS);
   }, [clearStallWatch]);
@@ -309,6 +316,13 @@ export const PlayerProvider: React.FC = ({ children }) => {
     else clearStallWatch();
     lastTrackChangeAt.current = Date.now();
     if (autoplay) lastPlayCommandAt.current = Date.now();
+    logPlayback('load', {
+      index: start,
+      id: track.id,
+      autoplay,
+      from: position > 0 ? position : undefined,
+      staleTime: audio.currentTime || 0,
+    });
     const effects = sessionRef.current.armLoad(autoplay);
     audio.src = api.audioSrc(track);
     audio.setAttribute('title', displayTitle(track));
@@ -372,6 +386,12 @@ export const PlayerProvider: React.FC = ({ children }) => {
       syncNowPlayingRef.current(true);
       return;
     }
+    logPlayback(fromEnded ? 'advance-after-end' : 'advance-next', {
+      from: fromIndex,
+      to: nextIndex,
+      shuffle: shuffleRef.current,
+      repeat: repeatMode,
+    });
     historyRef.current = pushPlayHistory(historyRef.current, fromIndex);
     loadRef.current(items, nextIndex, true);
   }, [replayCurrent]);
@@ -418,6 +438,18 @@ export const PlayerProvider: React.FC = ({ children }) => {
         userSeeked: userSeekedRef.current,
         duration,
         restarts: carriedEndRestartsRef.current,
+      });
+      logPlayback('ended', {
+        verdict,
+        id: currentId(),
+        time: currentTime,
+        duration,
+        ended: Boolean(audio.ended),
+        audibleMs: audibleSinceRef.current ? Date.now() - audibleSinceRef.current : 0,
+        started: sessionRef.current.hasStarted,
+        meta: sessionRef.current.metadataReady,
+        loading: sessionRef.current.loading,
+        want: sessionRef.current.wantPlaying,
       });
       if (verdict === 'restart') {
         // The song "ended" without really playing (Android lost the rewind to
@@ -493,6 +525,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
       // Only errors for the song we are on; a new src clears `audio.error`.
       if (!audio.error || !audio.src || !queueRef.current.length) return;
       const failure = failureFromMediaError(audio.error.code);
+      logPlayback('error', { id: currentId(), code: audio.error.code, time: audio.currentTime || 0 });
       if (failure) failRef.current(failure);
     };
     const onTime = () => {
@@ -503,7 +536,15 @@ export const PlayerProvider: React.FC = ({ children }) => {
       persistSnapshotRef.current(false);
       syncNowPlayingRef.current(false);
     };
-    const onLoaded = () => {
+    const onLoaded = (event?: Event) => {
+      if (event && event.type === 'loadedmetadata') {
+        logPlayback('metadata', {
+          id: currentId(),
+          time: audio.currentTime || 0,
+          duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+          paused: audio.paused,
+        });
+      }
       sessionRef.current.noteMetadata(Number.isFinite(audio.duration) ? audio.duration : 0);
       applyPendingSeek(audio);
       notePosition();
@@ -568,6 +609,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     if (!key || !api || !audioRef.current) return false;
     const snapshot = readPlaybackSnapshot(window.localStorage, key);
     if (!snapshot) return false;
+    logPlayback('restore', { index: snapshot.index, autoplay });
     loadRef.current(snapshot.queue, snapshot.index, autoplay, resumePosition(snapshot));
     historyRef.current = snapshot.history || [];
     interruptedRef.current = autoplay ? false : snapshot.interrupted;
@@ -584,6 +626,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     }
     playedRef.current = new Set();
     pendingPlayRef.current = false;
+    logPlayback('pick', { index: startIndex });
     load(playable, startIndex, true);
   }, [load]);
 
@@ -610,6 +653,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
         audio.currentTime || 0,
         Number.isFinite(audio.duration) ? audio.duration : 0,
       );
+      logPlayback('retry', { index, from: position });
       loadRef.current(queueRef.current, index, true, position);
       return;
     }
@@ -704,8 +748,12 @@ export const PlayerProvider: React.FC = ({ children }) => {
       lastAction: 'nexttrack',
       lastActionAt: lastLocalNextAt.current,
       now,
-    })) return;
+    })) {
+      logPlayback('next-ignored', { reason: 'double press' });
+      return;
+    }
     lastLocalNextAt.current = now;
+    logPlayback('next', { index: indexRef.current, time: audioRef.current ? audioRef.current.currentTime || 0 : 0 });
     playNextFrom(indexRef.current, false);
   }, [playNextFrom]);
 
@@ -730,6 +778,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     }
     if (!items.length) return;
     historyRef.current = action.history;
+    logPlayback('previous', { from: indexRef.current, to: action.index });
     load(items, action.index, true);
   }, [load]);
 
@@ -942,8 +991,14 @@ export const PlayerProvider: React.FC = ({ children }) => {
       },
       next: () => {
         const now = Date.now();
-        if (isDuplicateTransport({ action: 'nexttrack', lastAction: lastRemote.action, lastActionAt: lastRemote.at, now })) return;
-        if (shouldIgnoreRemoteSkip({ lastTrackChangeAt: lastTrackChangeAt.current, now })) return;
+        if (isDuplicateTransport({ action: 'nexttrack', lastAction: lastRemote.action, lastActionAt: lastRemote.at, now })) {
+          logPlayback('remote-next-ignored', { reason: 'duplicate' });
+          return;
+        }
+        if (shouldIgnoreRemoteSkip({ lastTrackChangeAt: lastTrackChangeAt.current, now })) {
+          logPlayback('remote-next-ignored', { reason: 'just changed song' });
+          return;
+        }
         claimRemote('nexttrack', now);
         if (!readyForTransport('nexttrack')) return;
         handlersRef.current.next();
@@ -962,30 +1017,44 @@ export const PlayerProvider: React.FC = ({ children }) => {
       seekBy: (delta) => handlersRef.current.seekBy(delta),
       stop: () => handlersRef.current.stop(),
     };
-    const proxyFromAction = (action: string, seek: number | null) => {
-      if (action === 'play') proxy.play();
-      else if (action === 'pause') proxy.pause();
-      else if (action === 'interrupt') proxy.interrupt();
-      else if (action === 'nexttrack') proxy.next();
-      else if (action === 'previoustrack') proxy.previous();
-      else if (action === 'stop') proxy.stop();
-      else if (action === 'seekto' && seek != null) proxy.seek(seek);
-      else if (action === 'seekforward') proxy.seekBy(10);
-      else if (action === 'seekbackward') proxy.seekBy(-10);
+    // Record where each outside command came from (notification/headset via the
+    // native plugin or bridge, the web media session, or a queued action).
+    const tagged = (via: string): NowPlayingHandlers => ({
+      play: () => { logPlayback('remote', { action: 'play', via }); proxy.play(); },
+      pause: () => { logPlayback('remote', { action: 'pause', via }); proxy.pause(); },
+      interrupt: () => { logPlayback('remote', { action: 'interrupt', via }); proxy.interrupt(); },
+      next: () => { logPlayback('remote', { action: 'next', via }); proxy.next(); },
+      previous: () => { logPlayback('remote', { action: 'previous', via }); proxy.previous(); },
+      seek: (seconds) => { logPlayback('remote', { action: 'seek', via, to: seconds }); proxy.seek(seconds); },
+      seekBy: (delta) => { logPlayback('remote', { action: 'seekBy', via, by: delta }); proxy.seekBy(delta); },
+      stop: () => { logPlayback('remote', { action: 'stop', via }); proxy.stop(); },
+    });
+    const proxyFromAction = (action: string, seek: number | null, via = 'bridge') => {
+      const target = tagged(via);
+      if (action === 'play') target.play();
+      else if (action === 'pause') target.pause();
+      else if (action === 'interrupt') target.interrupt();
+      else if (action === 'nexttrack') target.next();
+      else if (action === 'previoustrack') target.previous();
+      else if (action === 'stop') target.stop();
+      else if (action === 'seekto' && seek != null) target.seek(seek);
+      else if (action === 'seekforward') target.seekBy(10);
+      else if (action === 'seekbackward') target.seekBy(-10);
     };
     const bridge = window as Window & {
       __audiochestTransport?: (action: string, seek: number | null) => void;
     };
-    bridge.__audiochestTransport = proxyFromAction;
-    const unbindWeb = bindWebMediaSession(getMediaSession(), proxy);
-    const unbindNative = listenNativeNowPlaying(proxy);
+    bridge.__audiochestTransport = (action, seek) => proxyFromAction(action, seek, 'bridge');
+    const unbindWeb = bindWebMediaSession(getMediaSession(), tagged('web'));
+    const unbindNative = listenNativeNowPlaying(tagged('plugin'));
     let unbindApp: (() => void) | undefined;
     try {
       const app = (Plugins as { App?: { addListener?: (event: string, cb: (state: { isActive: boolean }) => void) => { remove: () => void } } }).App;
       if (app && typeof app.addListener === 'function') {
         const handle = app.addListener('appStateChange', (state) => {
+          logPlayback('app', { active: state.isActive });
           persistSnapshotRef.current(true);
-          if (state.isActive) pullPendingNowPlaying((data) => proxyFromAction(data.action || '', data.seekTime == null ? null : data.seekTime));
+          if (state.isActive) pullPendingNowPlaying((data) => proxyFromAction(data.action || '', data.seekTime == null ? null : data.seekTime, 'pending'));
           else syncNowPlayingRef.current(true);
         });
         unbindApp = () => {

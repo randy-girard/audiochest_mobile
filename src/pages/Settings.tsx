@@ -12,11 +12,13 @@ import {
   useIonAlert,
   useIonToast,
 } from '@ionic/react';
+import { Plugins } from '@capacitor/core';
 import React, { useState } from 'react';
 import { useHistory } from 'react-router-dom';
 import { AuthError } from '../api';
 import { useAuth } from '../AuthContext';
 import { usePlayer } from '../PlayerContext';
+import { clearPlaybackLog, readPlaybackLog } from '../playbackLog';
 import AppUpdateSection from '../components/AppUpdateSection';
 import PageHeader from '../components/PageHeader';
 import { Instance } from '../types';
@@ -100,6 +102,31 @@ const Settings: React.FC = () => {
     });
   };
 
+  const [logLines, setLogLines] = useState(() => readPlaybackLog().length);
+
+  const copyPlaybackLog = async () => {
+    const text = readPlaybackLog().join('\n');
+    setLogLines(readPlaybackLog().length);
+    if (!text) {
+      present({ message: 'The playback log is empty.', duration: 1600, color: 'medium' });
+      return;
+    }
+    try {
+      const clipboard = (Plugins as { Clipboard?: { write: (options: { string: string }) => Promise<void> } }).Clipboard;
+      if (clipboard && typeof clipboard.write === 'function') await clipboard.write({ string: text });
+      else await navigator.clipboard.writeText(text);
+      present({ message: 'Playback log copied. Paste it into a message to share it.', duration: 2400, color: 'success' });
+    } catch (error) {
+      present({ message: errorMessage(error), duration: 2800, color: 'danger' });
+    }
+  };
+
+  const clearLog = () => {
+    clearPlaybackLog();
+    setLogLines(0);
+    present({ message: 'Playback log cleared.', duration: 1600, color: 'medium' });
+  };
+
   const signOut = async () => {
     setBusy(true);
     try {
@@ -161,6 +188,20 @@ const Settings: React.FC = () => {
         </IonList>
 
         <AppUpdateSection />
+
+        <p className="section-label">Playback log</p>
+        <div className="ion-padding-start ion-padding-end">
+          <IonNote style={{ display: 'block' }}>
+            The player keeps a short record of song changes on this phone ({logLines} entries). If a song is skipped or
+            repeats, copy the log and share it to help track the problem down. It contains track numbers and times only.
+          </IonNote>
+          <IonButton expand="block" fill="outline" className="ion-margin-top" onClick={copyPlaybackLog}>
+            Copy playback log
+          </IonButton>
+          <IonButton expand="block" fill="clear" color="medium" onClick={clearLog}>
+            Clear playback log
+          </IonButton>
+        </div>
 
         <div className="ion-padding">
           <IonButton expand="block" onClick={() => history.push('/login?add=1')} disabled={busy || undefined}>

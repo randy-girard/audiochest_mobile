@@ -738,3 +738,19 @@ describe('PlayerProvider when Android loses the rewind of a carried-over song', 
     expect(ids).toHaveLength(16);
   });
 });
+
+describe('PlayerProvider playback log', () => {
+  it('records why each song changed without exposing the audio URL', async () => {
+    // eslint-disable-next-line global-require
+    const log = require('./playbackLog');
+    log.clearPlaybackLog();
+    await start(3, { shuffle: false, repeat: 'all' });
+    await listenToEnd();
+    await listen(2);
+    const lines: string[] = log.readPlaybackLog();
+    expect(lines.some((line) => / pick index=0/.test(line))).toBe(true);
+    expect(lines.some((line) => / ended verdict=advance .*id=1/.test(line))).toBe(true);
+    expect(lines.some((line) => / advance-after-end from=0 to=1/.test(line))).toBe(true);
+    expect(lines.join('\n')).not.toMatch(/token|https?:/);
+  });
+});
