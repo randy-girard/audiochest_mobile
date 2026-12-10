@@ -3,6 +3,7 @@ import {
   canRetryAbortedPlay,
   classifyPlayFailure,
   decideEndedEvent,
+  decideSongEnd,
   decidePlaySettlement,
   nextPlaybackStep,
   decidePauseEvent,
@@ -14,7 +15,6 @@ import {
   shouldIgnorePlayRejection,
   shouldIgnoreRemoteSkip,
   shouldIssuePlay,
-  shouldRestartUnplayedSong,
   shouldRestorePlayback,
   shouldResumeAfterIgnoredPause,
   shouldRewindStalePosition,
@@ -341,30 +341,45 @@ describe('decideEndedEvent when a file ends early', () => {
   });
 });
 
-describe('shouldRestartUnplayedSong', () => {
-  const carried = {
+describe('decideSongEnd', () => {
+  const finished = {
+    accepted: 'advance' as const,
     wantPlaying: true,
-    hasStarted: false,
-    startAtZero: true,
     metadataReady: true,
     ended: true,
+    audibleMs: 180_000,
+    userSeeked: false,
+    duration: 180,
     restarts: 0,
   };
 
-  it('restarts a new song that began past its own end instead of skipping it', () => {
-    expect(shouldRestartUnplayedSong(carried)).toBe(true);
+  it('moves on after a song that really played', () => {
+    expect(decideSongEnd(finished)).toBe('advance');
   });
 
-  it('leaves real ends, stale events and paused players alone', () => {
-    expect(shouldRestartUnplayedSong({ ...carried, hasStarted: true })).toBe(false);
-    expect(shouldRestartUnplayedSong({ ...carried, metadataReady: false })).toBe(false);
-    expect(shouldRestartUnplayedSong({ ...carried, ended: false })).toBe(false);
-    expect(shouldRestartUnplayedSong({ ...carried, wantPlaying: false })).toBe(false);
-    expect(shouldRestartUnplayedSong({ ...carried, startAtZero: false })).toBe(false);
+  it('restarts a song that ends moments after it seemed to start', () => {
+    // Android lost the rewind: the song looked started at 0:00 but finished at once.
+    expect(decideSongEnd({ ...finished, audibleMs: 40 })).toBe('restart');
+    expect(decideSongEnd({ ...finished, accepted: 'ignore', audibleMs: 0 })).toBe('restart');
   });
 
-  it('gives up after a couple of tries so a broken file cannot loop forever', () => {
-    expect(shouldRestartUnplayedSong({ ...carried, restarts: 2 })).toBe(false);
+  it('lets a seek near the end move on straight away', () => {
+    expect(decideSongEnd({ ...finished, audibleMs: 300, userSeeked: true })).toBe('advance');
+  });
+
+  it('allows very short songs to finish', () => {
+    expect(decideSongEnd({ ...finished, duration: 1.5, audibleMs: 800 })).toBe('advance');
+  });
+
+  it('ignores stale ends for a song still loading or paused', () => {
+    expect(decideSongEnd({ ...finished, accepted: 'ignore', metadataReady: false, audibleMs: 0 })).toBe('ignore');
+    expect(decideSongEnd({ ...finished, accepted: 'ignore', wantPlaying: false, audibleMs: 0 })).toBe('ignore');
+    expect(decideSongEnd({ ...finished, accepted: 'ignore', ended: false, audibleMs: 0 })).toBe('ignore');
+    expect(decideSongEnd({ ...finished, accepted: 'ignore' })).toBe('ignore');
+  });
+
+  it('moves on after a couple of failed restarts so a broken file cannot stall playback', () => {
+    expect(decideSongEnd({ ...finished, audibleMs: 0, restarts: 2 })).toBe('advance');
   });
 });
 

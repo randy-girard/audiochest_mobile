@@ -17,11 +17,11 @@ import {
 import { RepeatMode, cycleRepeatMode, nextIndexOnEnd, sameTrackQueue } from './playerAdvance';
 import {
   applyPendingSeek as resolvePendingSeek,
+  decideSongEnd,
   isDuplicateTransport,
   shouldApplyRemoteTransport,
   shouldIgnoreInterrupt,
   shouldIgnoreRemoteSkip,
-  shouldRestartUnplayedSong,
   shouldRestorePlayback,
   shouldRewindStalePosition,
 } from './playbackLifecycle';
@@ -151,6 +151,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const lastLocalNextAt = useRef(0);
   const startAtZeroRef = useRef(false);
   const carriedEndRestartsRef = useRef(0);
+  // When the current song first became audible, and whether the listener seeked in it.
+  const audibleSinceRef = useRef(0);
+  const userSeekedRef = useRef(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   // The element is really producing sound (not just asked to play).
   const audiblePlayingRef = useRef(false);
@@ -278,6 +281,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     clearStallWatch();
     if (failedRef.current) failedRef.current = null;
     setPlaybackError(null);
+    if (!audibleSinceRef.current) audibleSinceRef.current = Date.now();
     if (audiblePlayingRef.current) return;
     audiblePlayingRef.current = true;
     if (sessionRef.current.wantPlaying) setPlaying(true);
@@ -295,6 +299,8 @@ export const PlayerProvider: React.FC = ({ children }) => {
     pendingSeekRef.current = position > 0 ? position : 0;
     startAtZeroRef.current = !(position > 0);
     carriedEndRestartsRef.current = 0;
+    audibleSinceRef.current = 0;
+    userSeekedRef.current = false;
     audiblePlayingRef.current = false;
     lastProgressTimeRef.current = position > 0 ? position : 0;
     failedRef.current = null;
@@ -326,6 +332,8 @@ export const PlayerProvider: React.FC = ({ children }) => {
     startAtZeroRef.current = true;
     lastTrackChangeAt.current = Date.now();
     sessionRef.current.hasStarted = false;
+    audibleSinceRef.current = 0;
+    userSeekedRef.current = false;
     audio.currentTime = 0;
     setCurrentTime(0);
     interruptedRef.current = false;
@@ -400,30 +408,35 @@ export const PlayerProvider: React.FC = ({ children }) => {
     };
     const onEnded = () => {
       const currentTime = audio.currentTime || 0;
-      if (sessionRef.current.acceptEnded({
-        currentTime,
-        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+      const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+      const verdict = decideSongEnd({
+        accepted: sessionRef.current.acceptEnded({ currentTime, duration, ended: Boolean(audio.ended) }),
+        wantPlaying: sessionRef.current.wantPlaying,
+        metadataReady: sessionRef.current.metadataReady,
         ended: Boolean(audio.ended),
-      }) === 'ignore') {
-        if (shouldRestartUnplayedSong({
-          wantPlaying: sessionRef.current.wantPlaying,
-          hasStarted: sessionRef.current.hasStarted,
-          startAtZero: startAtZeroRef.current,
-          metadataReady: sessionRef.current.metadataReady,
-          ended: Boolean(audio.ended),
-          restarts: carriedEndRestartsRef.current,
-        })) {
-          carriedEndRestartsRef.current += 1;
-          try {
-            audio.currentTime = 0;
-          } catch (error) {
-            // The play below still restarts a finished song from the beginning.
-          }
-          setCurrentTime(0);
-          lastPlayCommandAt.current = Date.now();
-          dispatchRef.current(sessionRef.current.requestPlay(Date.now()));
-          return;
+        audibleMs: audibleSinceRef.current ? Date.now() - audibleSinceRef.current : 0,
+        userSeeked: userSeekedRef.current,
+        duration,
+        restarts: carriedEndRestartsRef.current,
+      });
+      if (verdict === 'restart') {
+        // The song "ended" without really playing (Android lost the rewind to
+        // 0:00). Start it again instead of skipping it.
+        carriedEndRestartsRef.current += 1;
+        audibleSinceRef.current = 0;
+        startAtZeroRef.current = true;
+        sessionRef.current.hasStarted = false;
+        try {
+          audio.currentTime = 0;
+        } catch (error) {
+          // The play below still restarts a finished song from the beginning.
         }
+        setCurrentTime(0);
+        lastPlayCommandAt.current = Date.now();
+        dispatchRef.current(sessionRef.current.requestPlay(Date.now()));
+        return;
+      }
+      if (verdict === 'ignore') {
         notePosition();
         return;
       }
@@ -725,6 +738,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     if (!audio) return;
     const max = Number.isFinite(audio.duration) ? audio.duration : seconds;
     const nextTime = Math.max(0, Math.min(seconds, max || seconds));
+    userSeekedRef.current = true;
     startAtZeroRef.current = false;
     sessionRef.current.hasStarted = true;
     sessionRef.current.noteSeek(Date.now());
@@ -741,6 +755,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     const current = holdingStart ? 0 : audio.currentTime || 0;
     const max = Number.isFinite(audio.duration) ? audio.duration : Math.max(0, current + delta);
     const nextTime = Math.max(0, Math.min(current + delta, max || 0));
+    userSeekedRef.current = true;
     startAtZeroRef.current = false;
     sessionRef.current.hasStarted = true;
     sessionRef.current.noteSeek(Date.now());

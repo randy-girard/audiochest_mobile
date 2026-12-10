@@ -185,25 +185,40 @@ export function decideEndedEvent(input: {
 }
 
 export const CARRIED_END_RESTART_LIMIT = 2;
+export const MIN_AUDIBLE_MS = 2000;
 
 /**
- * Android can start a new song at the previous song's position. When the new
- * song is shorter than that, it finishes at once without ever playing. That
- * end must restart the song from 0, not skip to the one after it.
+ * What to do when the element says the current song ended.
+ *
+ * Android can start a new song at the previous song's position, and a rewind
+ * to 0:00 sent right then can be lost while the element still reports 0:00.
+ * When the new song is shorter than that position it "ends" almost at once,
+ * after looking like it started. Only a song that has been audible for a
+ * couple of seconds (or that the listener seeked in) may move the queue on;
+ * one that ends without really playing is restarted from 0:00. If restarting
+ * keeps failing, move on so a broken file cannot stop playback for good.
  */
-export function shouldRestartUnplayedSong(input: {
+export function decideSongEnd(input: {
+  /** acceptEnded's verdict from position, length and load state. */
+  accepted: 'advance' | 'ignore';
   wantPlaying: boolean;
-  hasStarted: boolean;
-  startAtZero: boolean;
   metadataReady: boolean;
   ended: boolean;
+  /** How long the current song has been audible, in ms (0 if never). */
+  audibleMs: number;
+  userSeeked: boolean;
+  duration: number;
   restarts: number;
-  limit?: number;
-}): boolean {
-  const limit = input.limit == null ? CARRIED_END_RESTART_LIMIT : input.limit;
-  if (!input.wantPlaying || input.hasStarted || !input.startAtZero) return false;
-  if (!input.metadataReady || !input.ended) return false;
-  return input.restarts < limit;
+  minAudibleMs?: number;
+  restartLimit?: number;
+}): 'advance' | 'restart' | 'ignore' {
+  const minMs = input.minAudibleMs == null ? MIN_AUDIBLE_MS : input.minAudibleMs;
+  const needed = input.duration > 0 ? Math.min(minMs, input.duration * 500) : minMs;
+  const reallyPlayed = input.userSeeked || input.audibleMs >= needed;
+  if (input.accepted === 'advance' && reallyPlayed) return 'advance';
+  if (reallyPlayed || !input.wantPlaying || !input.metadataReady || !input.ended) return 'ignore';
+  const limit = input.restartLimit == null ? CARRIED_END_RESTART_LIMIT : input.restartLimit;
+  return input.restarts < limit ? 'restart' : 'advance';
 }
 
 export function shouldRewindStalePosition(input: {

@@ -51,7 +51,14 @@ class FakeMedia {
      * where the old one was (clamped to its own length).
      */
     carryPosition: false,
+    /**
+     * With carryPosition: a rewind sent just after the new song loads reads back
+     * as 0:00 (and reports a moment of play there), but the player underneath
+     * keeps going from the carried position and finishes the song anyway.
+     */
+    lostRewind: false,
   };
+  rewindPending = false;
   carried = 0;
   error: { code: number } | null = null;
   lengths: Record<number, number> = {};
@@ -100,6 +107,7 @@ class FakeMedia {
   setSrc(value: string) {
     const finished = this.isEnded();
     this.carried = this.time;
+    this.rewindPending = false;
     this.forcedEnd = false;
     this.error = null;
     this.src = value;
@@ -150,6 +158,14 @@ class FakeMedia {
   }
 
   seekTo(value: number) {
+    if (this.rewindPending) {
+      // Reads back as the target and briefly looks like it is playing there.
+      this.time = Math.max(0, value);
+      this.queue.push('seeking', 'timeupdate', () => {
+        if (this.rewindPending && !this.paused) this.time = Math.max(0, value) + 0.25;
+      }, 'timeupdate');
+      return;
+    }
     // Before metadata a real element only remembers the start position; no seek events fire.
     if (this.quirks.ignoreEarlySeek && !this.metadataReady) return;
     if (this.quirks.carryPosition && !this.metadataReady) {
@@ -178,8 +194,12 @@ class FakeMedia {
     if (this.quirks.carryPosition && !this.paused && this.time >= duration) {
       // Started past its own end: the browser finishes it straight away.
       const src = this.src;
+      this.rewindPending = this.quirks.lostRewind;
       this.queue.push(() => {
-        if (this.src !== src || this.paused || this.time < this.duration) return;
+        const lost = this.rewindPending;
+        this.rewindPending = false;
+        if (this.src !== src || this.paused || (!lost && this.time < this.duration)) return;
+        this.time = this.duration;
         this.paused = true;
         this.queue.push('timeupdate', 'pause', 'ended');
       });
@@ -659,5 +679,62 @@ describe('PlayerProvider when the connection fails', () => {
     expect(media.sources).toEqual([1, 1]);
     expect(media.time).toBeGreaterThanOrEqual(39);
     expect(player.playing).toBe(true);
+  });
+});
+
+describe('PlayerProvider when Android loses the rewind of a carried-over song', () => {
+  async function session(press: 'finish' | 'next') {
+    Object.assign(media.quirks, { carryPosition: true, lostRewind: true });
+    media.lengths = { 1: 240, 2: 150, 3: 200, 4: 200, 5: 120, 6: 200 };
+    await start(6, { shuffle: false, repeat: 'all' });
+    if (press === 'finish') {
+      await listenToEnd();
+    } else {
+      await listen(230);
+      tick(500);
+      await act(async () => {
+        player.next();
+      });
+    }
+    await listen(20);
+  }
+
+  it('does not jump past the next song when the last one finished', async () => {
+    await session('finish');
+    expect(media.sources.slice(0, 2)).toEqual([1, 2]);
+    expect(media.sources).not.toContain(3);
+    expect(media.trackId).toBe(2);
+    expect(media.paused).toBe(false);
+  });
+
+  it('does not jump past the next song after Next', async () => {
+    await session('next');
+    expect(media.sources).not.toContain(3);
+    expect(media.trackId).toBe(2);
+    expect(media.paused).toBe(false);
+  });
+
+  it('keeps playing every song in order over a long session', async () => {
+    Object.assign(media.quirks, { carryPosition: true, lostRewind: true, staleEndedOnSrc: true });
+    const count = 20;
+    media.lengths = {};
+    for (let id = 1; id <= count; id += 1) media.lengths[id] = 90 + ((id * 53) % 220);
+    await start(count, { shuffle: false, repeat: 'all' });
+    for (let i = 0; i < 15; i += 1) {
+      if (i % 3 === 2) {
+        await listen(Math.max(1, media.lengthOf(media.trackId) - 3));
+        tick(500);
+        await act(async () => {
+          player.next();
+        });
+      } else {
+        await listenToEnd();
+      }
+    }
+    await listen(3);
+    const ids = media.sources.filter((id, i) => i === 0 || id !== media.sources[i - 1]);
+    const steps = ids.slice(1).map((id, i) => ((id - ids[i]) + count) % count);
+    expect(steps.filter((step) => step !== 1)).toEqual([]);
+    expect(ids).toHaveLength(16);
   });
 });
