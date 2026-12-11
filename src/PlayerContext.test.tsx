@@ -19,6 +19,62 @@ jest.mock('./AuthContext', () => {
   return { useAuth: () => value };
 });
 
+// A stand-in for the native side (NowPlayingPlugin + MainActivity), off unless a
+// test enables it. `nativeDispatch` follows MainActivity.dispatchTransport: the
+// command goes to the plugin listeners and to the page bridge, and is also
+// queued as "pending" when the plugin has no listener registered yet.
+const mockNative = {
+  enabled: false,
+  /** Capacitor registers addListener asynchronously; until then hasListeners() is false. */
+  listening: true,
+  pending: null as string | null,
+  /** How long ago the native side queued the pending command. */
+  pendingAgeMs: 0,
+  listeners: [] as Array<(data: { action?: string }) => void>,
+  appListeners: [] as Array<(state: { isActive: boolean }) => void>,
+};
+
+jest.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNative: false,
+    getPlatform: () => 'web',
+    isPluginAvailable: (name: string) => name === 'NowPlaying' && mockNative.enabled,
+  },
+  Plugins: {
+    NowPlaying: {
+      update: () => Promise.resolve(),
+      addListener: (_event: string, listener: (data: { action?: string }) => void) => {
+        mockNative.listeners.push(listener);
+        return { remove: () => { mockNative.listeners = mockNative.listeners.filter((item) => item !== listener); } };
+      },
+      consumePendingAction: () => {
+        const action = mockNative.pending;
+        mockNative.pending = null;
+        return Promise.resolve(action ? { action, ageMs: mockNative.pendingAgeMs } : {});
+      },
+    },
+    App: {
+      addListener: (_event: string, listener: (state: { isActive: boolean }) => void) => {
+        mockNative.appListeners.push(listener);
+        return { remove: () => { mockNative.appListeners = mockNative.appListeners.filter((item) => item !== listener); } };
+      },
+    },
+  },
+}));
+
+function nativeDispatch(action: string) {
+  const delivered = mockNative.listening && mockNative.listeners.length > 0;
+  // The page runs the command asynchronously, after the native side has
+  // already queued it as pending.
+  if (!delivered) {
+    mockNative.pending = action;
+    mockNative.pendingAgeMs = 0;
+  }
+  if (delivered) mockNative.listeners.forEach((listener) => listener({ action }));
+  const bridge = (window as unknown as { __audiochestTransport?: (action: string, seek: number | null) => void }).__audiochestTransport;
+  if (bridge) bridge(action, null);
+}
+
 const SONG_SECONDS = 180;
 
 class FakeMedia {
@@ -308,6 +364,9 @@ beforeEach(() => {
   now = 1_000_000;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   media = new FakeMedia();
+  Object.assign(mockNative, {
+    enabled: false, listening: true, pending: null, pendingAgeMs: 0, listeners: [], appListeners: [],
+  });
   (window as unknown as { Audio: unknown }).Audio = function FakeAudio() {
     return media.el;
   };
@@ -912,6 +971,101 @@ describe('PlayerProvider Next pressed just as a song ends on its own', () => {
     });
     await listen(5);
     expect(media.sources).toEqual([1, 2, 3]);
+  });
+});
+
+describe('PlayerProvider with a notification command left pending on the native side', () => {
+  it('does not replay an already-seen Next when the app comes back to the front', async () => {
+    mockNative.enabled = true;
+    // The plugin listener is not registered natively yet, so the command
+    // reaches the page through the bridge and is queued as pending as well.
+    mockNative.listening = false;
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(SONG_SECONDS);
+    expect(media.trackId).toBe(2);
+    // Next from the notification lands right after the automatic change and is ignored.
+    tick(300);
+    await act(async () => {
+      nativeDispatch('nexttrack');
+    });
+    await listen(60);
+    expect(media.sources).toEqual([1, 2]);
+
+    await act(async () => {
+      mockNative.appListeners.forEach((listener) => listener({ isActive: true }));
+    });
+    await listen(5);
+    expect(media.sources).toEqual([1, 2]);
+    expect(mockNative.pending).toBeNull();
+  });
+
+  it('still runs a pending command the page never saw', async () => {
+    mockNative.enabled = true;
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    mockNative.pending = 'nexttrack';
+    await act(async () => {
+      mockNative.appListeners.forEach((listener) => listener({ isActive: true }));
+    });
+    await listen(5);
+    expect(media.sources).toEqual([1, 2]);
+  });
+});
+
+describe('PlayerProvider with a notification command queued while the app was closed', () => {
+  function saveSession() {
+    window.localStorage.setItem('audiochest.playback', JSON.stringify({
+      sessionKey: 'https://music.test|a@b.c|t',
+      queue: tracks(4),
+      index: 0,
+      position: 0,
+      duration: SONG_SECONDS,
+      wasPlaying: false,
+      interrupted: false,
+      history: [],
+      updatedAt: now,
+    }));
+    window.localStorage.setItem('audiochest.shuffle', '0');
+    window.localStorage.setItem('audiochest.repeat', 'all');
+  }
+
+  it('runs a Next tapped moments before the app launched', async () => {
+    mockNative.enabled = true;
+    mockNative.pending = 'nexttrack';
+    mockNative.pendingAgeMs = 4000;
+    saveSession();
+    render(<PlayerProvider><Probe /></PlayerProvider>);
+    await listen(5);
+    expect(media.trackId).toBe(2);
+    expect(media.paused).toBe(false);
+    expect(mockNative.pending).toBeNull();
+  });
+
+  it('drops a Next that was queued long before the app was opened', async () => {
+    mockNative.enabled = true;
+    mockNative.pending = 'nexttrack';
+    mockNative.pendingAgeMs = 10 * 60 * 1000;
+    saveSession();
+    render(<PlayerProvider><Probe /></PlayerProvider>);
+    await flush();
+    await flush();
+    expect(media.sources).toEqual([1]);
+    expect(media.paused).toBe(true);
+    expect(mockNative.pending).toBeNull();
+  });
+
+  it('drops an old pending command when the app comes back to the front', async () => {
+    mockNative.enabled = true;
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    mockNative.pending = 'nexttrack';
+    mockNative.pendingAgeMs = 10 * 60 * 1000;
+    await act(async () => {
+      mockNative.appListeners.forEach((listener) => listener({ isActive: true }));
+    });
+    await listen(5);
+    expect(media.sources).toEqual([1]);
+    expect(mockNative.pending).toBeNull();
   });
 });
 

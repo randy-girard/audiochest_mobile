@@ -324,7 +324,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
     setPlaybackError(null);
     if (autoplay) armStallWatch();
     else clearStallWatch();
-    lastTrackChangeAt.current = Date.now();
+    // A session restored paused is not a song change a Next could be echoing,
+    // so a Next from the notification that launched the app still counts.
+    if (autoplay) lastTrackChangeAt.current = Date.now();
     if (autoplay) lastPlayCommandAt.current = Date.now();
     logPlayback('load', {
       index: start,
@@ -1055,16 +1057,26 @@ export const PlayerProvider: React.FC = ({ children }) => {
     };
     // Record where each outside command came from (notification/headset via the
     // native plugin or bridge, the web media session, or a queued action).
-    const tagged = (via: string): NowPlayingHandlers => ({
-      play: () => { logPlayback('remote', { action: 'play', via }); proxy.play(); },
-      pause: () => { logPlayback('remote', { action: 'pause', via }); proxy.pause(); },
-      interrupt: () => { logPlayback('remote', { action: 'interrupt', via }); proxy.interrupt(); },
-      next: () => { logPlayback('remote', { action: 'next', via }); proxy.next(); },
-      previous: () => { logPlayback('remote', { action: 'previous', via }); proxy.previous(); },
-      seek: (seconds) => { logPlayback('remote', { action: 'seek', via, to: seconds }); proxy.seek(seconds); },
-      seekBy: (delta) => { logPlayback('remote', { action: 'seekBy', via, by: delta }); proxy.seekBy(delta); },
-      stop: () => { logPlayback('remote', { action: 'stop', via }); proxy.stop(); },
-    });
+    const tagged = (via: string): NowPlayingHandlers => {
+      // A command that reached the page live may also have been queued natively
+      // as "pending" (when the plugin listener was not registered yet). Drop
+      // that copy whether or not the command is acted on, so it cannot replay
+      // the next time the app comes to the front.
+      const note = (details: Record<string, string | number>) => {
+        logPlayback('remote', details);
+        if (via === 'plugin' || via === 'bridge') pullPendingNowPlaying(() => undefined);
+      };
+      return {
+        play: () => { note({ action: 'play', via }); proxy.play(); },
+        pause: () => { note({ action: 'pause', via }); proxy.pause(); },
+        interrupt: () => { note({ action: 'interrupt', via }); proxy.interrupt(); },
+        next: () => { note({ action: 'next', via }); proxy.next(); },
+        previous: () => { note({ action: 'previous', via }); proxy.previous(); },
+        seek: (seconds) => { note({ action: 'seek', via, to: seconds }); proxy.seek(seconds); },
+        seekBy: (delta) => { note({ action: 'seekBy', via, by: delta }); proxy.seekBy(delta); },
+        stop: () => { note({ action: 'stop', via }); proxy.stop(); },
+      };
+    };
     const proxyFromAction = (action: string, seek: number | null, via = 'bridge') => {
       const target = tagged(via);
       if (action === 'play') target.play();

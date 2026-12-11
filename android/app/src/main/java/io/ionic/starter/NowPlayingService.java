@@ -58,6 +58,7 @@ public class NowPlayingService extends MediaBrowserServiceCompat {
   private static volatile NowPlayingService instance;
   private static volatile String pendingAction;
   private static volatile Double pendingSeek;
+  private static volatile long pendingAt;
 
   private MediaSessionCompat mediaSession;
   private Bitmap artwork;
@@ -123,23 +124,29 @@ public class NowPlayingService extends MediaBrowserServiceCompat {
   static void queuePending(Context context, String action, Double seekTime) {
     pendingAction = action;
     pendingSeek = seekTime;
+    pendingAt = System.currentTimeMillis();
     if (context != null) NowPlayingState.savePending(context, action, seekTime);
   }
 
   static JSObject consumePendingAction(Context context) {
     String action = pendingAction;
     Double seek = pendingSeek;
+    long queuedAt = pendingAt;
     pendingAction = null;
     pendingSeek = null;
+    pendingAt = 0L;
     if ((action == null || action.isEmpty()) && context != null) {
       action = NowPlayingState.loadPendingAction(context);
       seek = NowPlayingState.loadPendingSeek(context);
+      queuedAt = NowPlayingState.loadPendingAt(context);
     }
     if (context != null) NowPlayingState.savePending(context, null, null);
     JSObject data = new JSObject();
     if (action == null || action.isEmpty()) return data;
     data.put("action", action);
     if (seek != null) data.put("seekTime", seek);
+    // Lets the page drop a command that was queued long ago.
+    if (queuedAt > 0L) data.put("ageMs", Math.max(0L, System.currentTimeMillis() - queuedAt));
     return data;
   }
 

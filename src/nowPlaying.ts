@@ -3,6 +3,8 @@ import { Track } from './types';
 
 export const DEFAULT_ARTWORK = '/assets/icon/icon.png';
 export const SEEK_STEP_SECONDS = 10;
+/** A command queued natively while the app was closed is dropped once it is this old. */
+export const PENDING_ACTION_MAX_AGE_MS = 30_000;
 
 export interface NowPlayingInfo {
   title: string;
@@ -44,6 +46,8 @@ export interface NowPlayingAction {
   action?: string;
   seekTime?: number;
   seekOffset?: number;
+  /** For a pending action: how long ago the native side queued it. */
+  ageMs?: number;
 }
 
 interface NativeNowPlayingPlugin {
@@ -271,11 +275,20 @@ export function updateNativeNowPlaying(info: NowPlayingInfo): Promise<void> {
   }).then(() => undefined, () => undefined);
 }
 
+/**
+ * A pending command is only worth running shortly after it was pressed (the
+ * app launching for it). One found much later, e.g. when the app is next
+ * opened by hand, would skip or start a song out of the blue.
+ */
+export function isExpiredPending(data: NowPlayingAction, maxAgeMs = PENDING_ACTION_MAX_AGE_MS): boolean {
+  return typeof data.ageMs === 'number' && data.ageMs > maxAgeMs;
+}
+
 export function pullPendingNowPlaying(apply: (data: NowPlayingAction) => void): void {
   const plugin = nativePlugin();
   if (!plugin || typeof plugin.consumePendingAction !== 'function') return;
   plugin.consumePendingAction().then((data) => {
-    if (data && data.action) apply(data);
+    if (data && data.action && !isExpiredPending(data)) apply(data);
   }, () => undefined);
 }
 

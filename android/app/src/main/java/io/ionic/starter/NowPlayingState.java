@@ -9,6 +9,7 @@ final class NowPlayingState {
   static final String PREFS = "audiochest.nowplaying";
   static final String PENDING_ACTION = "pendingAction";
   static final String PENDING_SEEK = "pendingSeek";
+  static final String PENDING_AT = "pendingAt";
 
   final String title;
   final String artist;
@@ -128,10 +129,11 @@ final class NowPlayingState {
   static void savePending(Context context, String action, Double seekTime) {
     SharedPreferences.Editor editor = prefs(context).edit();
     if (action == null || action.isEmpty()) {
-      editor.remove(PENDING_ACTION).remove(PENDING_SEEK).apply();
+      editor.remove(PENDING_ACTION).remove(PENDING_SEEK).remove(PENDING_AT).apply();
       return;
     }
     editor.putString(PENDING_ACTION, action);
+    editor.putLong(PENDING_AT, System.currentTimeMillis());
     if (seekTime != null) editor.putLong(PENDING_SEEK, Double.doubleToRawLongBits(seekTime));
     else editor.remove(PENDING_SEEK);
     editor.apply();
@@ -139,6 +141,10 @@ final class NowPlayingState {
 
   static String loadPendingAction(Context context) {
     return prefs(context).getString(PENDING_ACTION, null);
+  }
+
+  static long loadPendingAt(Context context) {
+    return prefs(context).getLong(PENDING_AT, 0L);
   }
 
   static Double loadPendingSeek(Context context) {
