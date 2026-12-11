@@ -158,6 +158,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   // The element is really producing sound (not just asked to play).
   const audiblePlayingRef = useRef(false);
+  // What the play/pause button currently shows.
+  const shownPlayingRef = useRef(false);
+  shownPlayingRef.current = playing;
   const lastProgressTimeRef = useRef(0);
   const stallTimerRef = useRef(0);
   // The song that failed and where to pick it up again when play is pressed.
@@ -223,6 +226,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
 
   const applyPendingSeek = useCallback((audio: HTMLAudioElement) => {
     const seekTo = pendingSeekRef.current;
+    // Until the new song's own metadata arrives, Android can still report the
+    // previous song's length; seeking against that loses the resume point.
+    if (!sessionRef.current.metadataReady) return;
     const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
     const resolved = resolvePendingSeek(audio.currentTime || 0, seekTo, duration);
     pendingSeekRef.current = resolved.pending;
@@ -307,7 +313,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
     startAtZeroRef.current = !(position > 0);
     carriedEndRestartsRef.current = 0;
     audibleSinceRef.current = 0;
-    userSeekedRef.current = false;
+    // A song picked up part-way (restored, or retried after a failure) may end
+    // within moments; that is a real end, not a carried-over one.
+    userSeekedRef.current = position > 0;
     audiblePlayingRef.current = false;
     lastProgressTimeRef.current = position > 0 ? position : 0;
     failedRef.current = null;
@@ -715,8 +723,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
     const audio = audioRef.current;
     if (!audio || !queueRef.current.length) return;
     // The button shows Play while a song is loading or has failed; pressing it
-    // then must (re)start the song, not pause the pending attempt.
-    if (!audiblePlayingRef.current && (sessionRef.current.wantPlaying || failedRef.current || audio.error)) {
+    // then must (re)start the song, not pause the pending attempt. A song that
+    // is buffering mid-way still shows Pause, and pressing that must pause.
+    if (!shownPlayingRef.current && !audiblePlayingRef.current && (sessionRef.current.wantPlaying || failedRef.current || audio.error)) {
       play();
       return;
     }
@@ -782,20 +791,33 @@ export const PlayerProvider: React.FC = ({ children }) => {
     load(items, action.index, true);
   }, [load]);
 
+  const noteUserSeek = useCallback((target: number) => {
+    if (sessionRef.current.metadataReady) {
+      startAtZeroRef.current = false;
+      userSeekedRef.current = true;
+      sessionRef.current.hasStarted = true;
+      return;
+    }
+    // The new song has not loaded yet, so Android may still start it at the
+    // previous song's position. Apply the seek once it loads, and do not let
+    // it vouch for an end that arrives before the song has really played.
+    if (!(target > 0)) return;
+    startAtZeroRef.current = false;
+    pendingSeekRef.current = target;
+  }, []);
+
   const seek = useCallback((seconds: number) => {
     const audio = audioRef.current;
     if (!audio) return;
     const max = Number.isFinite(audio.duration) ? audio.duration : seconds;
     const nextTime = Math.max(0, Math.min(seconds, max || seconds));
-    userSeekedRef.current = true;
-    startAtZeroRef.current = false;
-    sessionRef.current.hasStarted = true;
+    noteUserSeek(nextTime);
     sessionRef.current.noteSeek(Date.now());
     audio.currentTime = nextTime;
     setCurrentTime(nextTime);
     persistSnapshotRef.current(true);
     syncNowPlayingRef.current(true);
-  }, []);
+  }, [noteUserSeek]);
 
   const seekBy = useCallback((delta: number) => {
     const audio = audioRef.current;
@@ -804,15 +826,13 @@ export const PlayerProvider: React.FC = ({ children }) => {
     const current = holdingStart ? 0 : audio.currentTime || 0;
     const max = Number.isFinite(audio.duration) ? audio.duration : Math.max(0, current + delta);
     const nextTime = Math.max(0, Math.min(current + delta, max || 0));
-    userSeekedRef.current = true;
-    startAtZeroRef.current = false;
-    sessionRef.current.hasStarted = true;
+    noteUserSeek(nextTime);
     sessionRef.current.noteSeek(Date.now());
     audio.currentTime = nextTime;
     setCurrentTime(nextTime);
     persistSnapshotRef.current(true);
     syncNowPlayingRef.current(true);
-  }, []);
+  }, [noteUserSeek]);
 
   const toggleShuffle = useCallback(() => {
     setShuffle((current) => {

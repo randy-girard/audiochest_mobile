@@ -739,6 +739,137 @@ describe('PlayerProvider when Android loses the rewind of a carried-over song', 
   });
 });
 
+describe('PlayerProvider pause button while a song buffers mid-way', () => {
+  it('pauses instead of restarting playback', async () => {
+    await start(3, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    expect(player.playing).toBe(true);
+
+    // The connection hiccups: the element reports it is waiting for data.
+    media.queue.push('waiting');
+    await flush();
+    expect(player.playing).toBe(true);
+
+    tick(1000);
+    await act(async () => {
+      player.toggle();
+    });
+    await flush();
+    expect(media.paused).toBe(true);
+    expect(player.playing).toBe(false);
+  });
+});
+
+describe('PlayerProvider when a song is picked up close to its end', () => {
+  it('moves on after a song retried near its end finishes, instead of replaying it', async () => {
+    await start(3, { shuffle: false, repeat: 'all' });
+    await listen(178.5);
+    media.failNetwork();
+    await flush();
+
+    tick(3000);
+    await act(async () => {
+      player.toggle();
+    });
+    await listen(1);
+    expect(media.sources).toEqual([1, 1]);
+    expect(media.time).toBeGreaterThan(178);
+    await listen(0.5);
+    await listen(3);
+    expect(media.sources).toEqual([1, 1, 2]);
+    expect(media.time).toBeLessThan(10);
+  });
+
+  it('moves on after a restored song resumed near its end finishes, instead of replaying it', async () => {
+    window.localStorage.setItem('audiochest.playback', JSON.stringify({
+      sessionKey: 'https://music.test|a@b.c|t',
+      queue: tracks(3),
+      index: 0,
+      position: 178.5,
+      duration: SONG_SECONDS,
+      wasPlaying: false,
+      interrupted: false,
+      history: [],
+      updatedAt: now,
+    }));
+    window.localStorage.setItem('audiochest.shuffle', '0');
+    window.localStorage.setItem('audiochest.repeat', 'all');
+    render(<PlayerProvider><Probe /></PlayerProvider>);
+    await flush();
+    expect(media.trackId).toBe(1);
+    media.loadMetadata();
+    await flush();
+    expect(media.time).toBeGreaterThan(178);
+
+    tick(3000);
+    await act(async () => {
+      player.toggle();
+    });
+    await listen(1);
+    await listen(0.5);
+    await listen(3);
+    expect(media.sources).toEqual([1, 2]);
+    expect(media.time).toBeLessThan(10);
+  });
+});
+
+describe('PlayerProvider resuming at a position while the old song is still reported', () => {
+  it('keeps the resume point when a leftover timeupdate arrives before the new metadata', async () => {
+    await start(3, { shuffle: false, repeat: 'all' });
+    await listen(60);
+    media.failNetwork();
+    await flush();
+
+    tick(2000);
+    await act(async () => {
+      player.toggle();
+    });
+    // Android still reports the old song's length when this arrives.
+    media.queue.push('timeupdate');
+    await listen(2);
+    expect(media.sources).toEqual([1, 1]);
+    expect(media.time).toBeGreaterThanOrEqual(59);
+    expect(player.playing).toBe(true);
+  });
+});
+
+describe('PlayerProvider when the listener seeks before the next song has loaded', () => {
+  it('does not jump past the next song when Android carries the old position over', async () => {
+    Object.assign(media.quirks, { carryPosition: true, lostRewind: true });
+    media.lengths = { 1: 240, 2: 150, 3: 200, 4: 200 };
+    await start(4, { shuffle: false, repeat: 'all' });
+    await listen(230);
+    tick(500);
+    await act(async () => {
+      player.next();
+    });
+    await flush();
+    expect(media.trackId).toBe(2);
+    // Song 2 has not loaded yet when the seek arrives.
+    tick(100);
+    await act(async () => {
+      player.seek(10);
+    });
+    await listen(20);
+    expect(media.sources).not.toContain(3);
+    expect(media.trackId).toBe(2);
+    expect(media.paused).toBe(false);
+  });
+
+  it('still applies a seek made before a song has loaded', async () => {
+    await start(3, { shuffle: false, repeat: 'all' });
+    tick(100);
+    await act(async () => {
+      player.seek(60);
+    });
+    await listen(5);
+    expect(media.trackId).toBe(1);
+    expect(media.time).toBeGreaterThanOrEqual(60);
+    expect(media.time).toBeLessThan(70);
+    expect(player.playing).toBe(true);
+  });
+});
+
 describe('PlayerProvider playback log', () => {
   it('records why each song changed without exposing the audio URL', async () => {
     // eslint-disable-next-line global-require
