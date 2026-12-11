@@ -870,6 +870,100 @@ describe('PlayerProvider when the listener seeks before the next song has loaded
   });
 });
 
+describe('PlayerProvider Next pressed just as a song ends on its own', () => {
+  it('does not also skip the song that just started', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(SONG_SECONDS);
+    expect(media.trackId).toBe(2);
+    // The press was aimed at song 1, which finished a moment earlier.
+    tick(200);
+    await act(async () => {
+      player.next();
+    });
+    await listen(5);
+    expect(media.sources).toEqual([1, 2]);
+    expect(media.paused).toBe(false);
+  });
+
+  it('only swallows one press, so a second one still skips', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(SONG_SECONDS);
+    tick(200);
+    await act(async () => {
+      player.next();
+    });
+    tick(400);
+    await act(async () => {
+      player.next();
+    });
+    await listen(5);
+    expect(media.sources).toEqual([1, 2, 3]);
+  });
+
+  it('keeps a deliberate quick double press mid-song as two skips', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    await act(async () => {
+      player.next();
+    });
+    tick(400);
+    await act(async () => {
+      player.next();
+    });
+    await listen(5);
+    expect(media.sources).toEqual([1, 2, 3]);
+  });
+});
+
+describe('PlayerProvider shuffle starting a new cycle', () => {
+  it('does not bring the song that just finished straight back', async () => {
+    const count = 4;
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+    await start(count, { shuffle: true, repeat: 'all' });
+    const heard = [media.trackId];
+    for (let i = 0; i < 9; i += 1) {
+      // After the first pick of the second cycle, favour the highest song,
+      // which is the one that closed the first cycle.
+      if (heard.length === count + 1) random.mockReturnValue(0.99);
+      await listenToEnd();
+      await listen(1);
+      heard.push(media.trackId);
+    }
+    expect(heard.slice(0, count)).toEqual([1, 2, 3, 4]);
+    const gaps: number[] = [];
+    heard.forEach((id, i) => {
+      const earlier = heard.lastIndexOf(id, i - 1);
+      if (i > 0 && earlier >= 0) gaps.push(i - earlier - 1);
+    });
+    // At least count - 2 other songs play before any song comes back.
+    expect(gaps.filter((gap) => gap < count - 2)).toEqual([]);
+  });
+});
+
+describe('PlayerProvider Previous on a song that failed', () => {
+  it('starts the song from the beginning when play is pressed afterwards', async () => {
+    await start(3, { shuffle: false, repeat: 'all' });
+    await listen(60);
+    media.failNetwork();
+    await flush();
+    expect(player.playbackError).toMatch(/connection/i);
+
+    tick(2000);
+    await act(async () => {
+      player.prev();
+    });
+    await flush();
+    tick(2000);
+    await act(async () => {
+      player.toggle();
+    });
+    await listen(2);
+    expect(media.sources).toEqual([1, 1]);
+    expect(media.time).toBeLessThan(5);
+    expect(player.playing).toBe(true);
+  });
+});
+
 describe('PlayerProvider playback log', () => {
   it('records why each song changed without exposing the audio URL', async () => {
     // eslint-disable-next-line global-require

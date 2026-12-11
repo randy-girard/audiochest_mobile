@@ -150,6 +150,8 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const lastPauseCommandAt = useRef(0);
   const lastTrackChangeAt = useRef(0);
   const lastLocalNextAt = useRef(0);
+  // When a song last ended on its own and the queue moved on by itself.
+  const lastAutoAdvanceAt = useRef(0);
   const startAtZeroRef = useRef(false);
   const carriedEndRestartsRef = useRef(0);
   // When the current song first became audible, and whether the listener seeked in it.
@@ -375,7 +377,9 @@ export const PlayerProvider: React.FC = ({ children }) => {
     const repeatMode: RepeatMode = fromEnded ? repeatRef.current : 'all';
     if (shuffleRef.current && repeatMode === 'all') {
       const hasUnplayed = items.some((track, i) => i !== fromIndex && !playedRef.current.has(track.id));
-      if (!hasUnplayed) playedRef.current = new Set();
+      // Starting a new cycle: the song that just played counts as played in
+      // it, so it cannot come straight back.
+      if (!hasUnplayed) playedRef.current = new Set(items[fromIndex] ? [items[fromIndex].id] : []);
     }
     // Next and automatic advance share one shuffle pool, so every song in the
     // queue plays once before any song repeats.
@@ -401,6 +405,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
       repeat: repeatMode,
     });
     historyRef.current = pushPlayHistory(historyRef.current, fromIndex);
+    lastAutoAdvanceAt.current = fromEnded ? Date.now() : 0;
     loadRef.current(items, nextIndex, true);
   }, [replayCurrent]);
 
@@ -761,6 +766,15 @@ export const PlayerProvider: React.FC = ({ children }) => {
       logPlayback('next-ignored', { reason: 'double press' });
       return;
     }
+    // A press that lands just after a song ended on its own was aimed at that
+    // song, which is already gone. Only that one press is dropped, so pressing
+    // again (or a deliberate double press) still skips.
+    const justAdvanced = shouldIgnoreRemoteSkip({ lastTrackChangeAt: lastAutoAdvanceAt.current, now });
+    lastAutoAdvanceAt.current = 0;
+    if (justAdvanced) {
+      logPlayback('next-ignored', { reason: 'song just ended' });
+      return;
+    }
     lastLocalNextAt.current = now;
     logPlayback('next', { index: indexRef.current, time: audioRef.current ? audioRef.current.currentTime || 0 : 0 });
     playNextFrom(indexRef.current, false);
@@ -779,6 +793,8 @@ export const PlayerProvider: React.FC = ({ children }) => {
       length: items.length,
     });
     if (action.restart) {
+      // A failed song restarted this way starts over when play is pressed.
+      if (failedRef.current) failedRef.current = { index: failedRef.current.index, position: 0 };
       if (audio) audio.currentTime = 0;
       setCurrentTime(0);
       persistSnapshotRef.current(true);
