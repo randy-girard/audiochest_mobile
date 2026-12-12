@@ -28,9 +28,12 @@ const mockNative = {
   /** Capacitor registers addListener asynchronously; until then hasListeners() is false. */
   listening: true,
   pending: null as string | null,
+  pendingId: 0,
   /** How long ago the native side queued the pending command. */
   pendingAgeMs: 0,
-  listeners: [] as Array<(data: { action?: string }) => void>,
+  /** Every command gets its own number, shared by all the copies of it. */
+  lastId: 0,
+  listeners: [] as Array<(data: { action?: string; id?: number }) => void>,
   appListeners: [] as Array<(state: { isActive: boolean }) => void>,
 };
 
@@ -43,14 +46,17 @@ jest.mock('@capacitor/core', () => ({
   Plugins: {
     NowPlaying: {
       update: () => Promise.resolve(),
-      addListener: (_event: string, listener: (data: { action?: string }) => void) => {
+      addListener: (_event: string, listener: (data: { action?: string; id?: number }) => void) => {
         mockNative.listeners.push(listener);
         return { remove: () => { mockNative.listeners = mockNative.listeners.filter((item) => item !== listener); } };
       },
       consumePendingAction: () => {
         const action = mockNative.pending;
+        const id = mockNative.pendingId;
         mockNative.pending = null;
-        return Promise.resolve(action ? { action, ageMs: mockNative.pendingAgeMs } : {});
+        mockNative.pendingId = 0;
+        if (!action) return Promise.resolve({});
+        return Promise.resolve({ action, ageMs: mockNative.pendingAgeMs, ...(id ? { id } : {}) });
       },
     },
     App: {
@@ -62,17 +68,36 @@ jest.mock('@capacitor/core', () => ({
   },
 }));
 
-function nativeDispatch(action: string) {
+// The two copies of one command, to be run separately: the page gets to them up
+// to seconds apart while the app is in the background.
+function nativeCommand(action: string) {
+  mockNative.lastId += 1;
+  const id = mockNative.lastId;
   const delivered = mockNative.listening && mockNative.listeners.length > 0;
   // The page runs the command asynchronously, after the native side has
   // already queued it as pending.
   if (!delivered) {
     mockNative.pending = action;
+    mockNative.pendingId = id;
     mockNative.pendingAgeMs = 0;
   }
-  if (delivered) mockNative.listeners.forEach((listener) => listener({ action }));
-  const bridge = (window as unknown as { __audiochestTransport?: (action: string, seek: number | null) => void }).__audiochestTransport;
-  if (bridge) bridge(action, null);
+  return {
+    plugin: () => {
+      if (delivered) mockNative.listeners.forEach((listener) => listener({ action, id }));
+    },
+    bridge: () => {
+      const run = (window as unknown as {
+        __audiochestTransport?: (action: string, seek: number | null, id?: number) => void;
+      }).__audiochestTransport;
+      if (run) run(action, null, id);
+    },
+  };
+}
+
+function nativeDispatch(action: string) {
+  const command = nativeCommand(action);
+  command.plugin();
+  command.bridge();
 }
 
 const SONG_SECONDS = 180;
@@ -365,7 +390,7 @@ beforeEach(() => {
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   media = new FakeMedia();
   Object.assign(mockNative, {
-    enabled: false, listening: true, pending: null, pendingAgeMs: 0, listeners: [], appListeners: [],
+    enabled: false, listening: true, pending: null, pendingId: 0, pendingAgeMs: 0, lastId: 0, listeners: [], appListeners: [],
   });
   (window as unknown as { Audio: unknown }).Audio = function FakeAudio() {
     return media.el;
@@ -1131,5 +1156,102 @@ describe('PlayerProvider playback log', () => {
     expect(lines.some((line) => / ended verdict=advance .*id=1/.test(line))).toBe(true);
     expect(lines.some((line) => / advance-after-end from=0 to=1/.test(line))).toBe(true);
     expect(lines.join('\n')).not.toMatch(/token|https?:/);
+  });
+});
+
+describe('PlayerProvider when the two copies of a command arrive far apart', () => {
+  async function run(copy: () => void) {
+    await act(async () => { copy(); });
+  }
+
+  it('moves one song per Next with the delays recorded on a phone in the background', async () => {
+    mockNative.enabled = true;
+    await start(12, { shuffle: false, repeat: 'all' });
+    await listen(170);
+    // Seconds from bridge copy to plugin copy, then to the next press.
+    const presses = [[2.5, 1.4], [1.4, 2.8], [1.7, 2.1], [1.6, 3], [2.4, 3], [1.6, 20]];
+    for (let i = 0; i < presses.length; i += 1) {
+      const next = nativeCommand('nexttrack');
+      await run(next.bridge);
+      await listen(presses[i][0]);
+      await run(next.plugin);
+      await listen(presses[i][1]);
+    }
+    expect(media.sources).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('moves one song when the plugin copy is the first to arrive', async () => {
+    mockNative.enabled = true;
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(60);
+    const next = nativeCommand('nexttrack');
+    await run(next.plugin);
+    await listen(2.5);
+    await run(next.bridge);
+    await listen(5);
+    expect(media.sources).toEqual([1, 2]);
+  });
+
+  it('counts two real presses whose copies overlap as two', async () => {
+    mockNative.enabled = true;
+    await start(6, { shuffle: false, repeat: 'all' });
+    await listen(60);
+    const first = nativeCommand('nexttrack');
+    const second = nativeCommand('nexttrack');
+    await run(first.bridge);
+    await listen(1.5);
+    await run(second.bridge);
+    await listen(1.5);
+    await run(first.plugin);
+    await listen(1.5);
+    await run(second.plugin);
+    await listen(5);
+    expect(media.sources).toEqual([1, 2, 3]);
+  });
+
+  it('goes back one song per Previous', async () => {
+    mockNative.enabled = true;
+    await start(6, { shuffle: false, repeat: 'all' });
+    await listen(SONG_SECONDS);
+    await listen(SONG_SECONDS);
+    await listen(1);
+    expect(media.trackId).toBe(3);
+    const previous = nativeCommand('previoustrack');
+    await run(previous.bridge);
+    await listen(2);
+    await run(previous.plugin);
+    await listen(5);
+    expect(media.trackId).toBe(2);
+  });
+
+  it('does not pause again after the listener has pressed play', async () => {
+    mockNative.enabled = true;
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(60);
+    const pause = nativeCommand('pause');
+    await run(pause.bridge);
+    expect(media.paused).toBe(true);
+    tick(1000);
+    const play = nativeCommand('play');
+    await run(play.bridge);
+    await listen(2);
+    await run(pause.plugin);
+    await run(play.plugin);
+    await listen(5);
+    expect(media.paused).toBe(false);
+    expect(media.sources).toEqual([1]);
+  });
+
+  it('runs a queued Next once when its page copy shows up after the app is opened', async () => {
+    mockNative.enabled = true;
+    mockNative.listening = false;
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(60);
+    const next = nativeCommand('nexttrack');
+    await run(() => mockNative.appListeners.forEach((listener) => listener({ isActive: true })));
+    await listen(2);
+    await run(next.bridge);
+    await listen(5);
+    expect(media.sources).toEqual([1, 2]);
   });
 });

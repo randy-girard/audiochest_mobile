@@ -2,6 +2,7 @@ import {
   MEDIA_ACTIONS,
   applyWebMediaSession,
   bindWebMediaSession,
+  createCommandFilter,
   dispatchNowPlayingAction,
   mediaAlbum,
   mediaArtist,
@@ -198,5 +199,22 @@ describe('web media session', () => {
     applyWebMediaSession(session, nowPlayingInfo(undefined, { currentTime: 0, duration: 0, playing: false }));
     expect(session.metadata).toBeNull();
     expect(session.playbackState).toBe('none');
+  });
+});
+
+describe('createCommandFilter', () => {
+  it('accepts the first copy of a command and refuses later ones', () => {
+    const accept = createCommandFilter();
+    expect(accept(7)).toBe(true);
+    expect(accept(8)).toBe(true);
+    expect(accept(7)).toBe(false);
+    expect(accept(8)).toBe(false);
+  });
+
+  it('accepts every command that has no id', () => {
+    const accept = createCommandFilter();
+    expect(accept()).toBe(true);
+    expect(accept(undefined)).toBe(true);
+    expect(accept(null)).toBe(true);
   });
 });

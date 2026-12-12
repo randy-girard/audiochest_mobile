@@ -59,6 +59,8 @@ public class NowPlayingService extends MediaBrowserServiceCompat {
   private static volatile String pendingAction;
   private static volatile Double pendingSeek;
   private static volatile long pendingAt;
+  // Set when the page was also sent this command; 0 when it only exists here.
+  private static volatile long pendingId;
 
   private MediaSessionCompat mediaSession;
   private Bitmap artwork;
@@ -122,6 +124,11 @@ public class NowPlayingService extends MediaBrowserServiceCompat {
   }
 
   static void queuePending(Context context, String action, Double seekTime) {
+    queuePending(context, action, seekTime, 0L);
+  }
+
+  static void queuePending(Context context, String action, Double seekTime, long id) {
+    pendingId = id;
     pendingAction = action;
     pendingSeek = seekTime;
     pendingAt = System.currentTimeMillis();
@@ -132,9 +139,11 @@ public class NowPlayingService extends MediaBrowserServiceCompat {
     String action = pendingAction;
     Double seek = pendingSeek;
     long queuedAt = pendingAt;
+    long id = pendingId;
     pendingAction = null;
     pendingSeek = null;
     pendingAt = 0L;
+    pendingId = 0L;
     if ((action == null || action.isEmpty()) && context != null) {
       action = NowPlayingState.loadPendingAction(context);
       seek = NowPlayingState.loadPendingSeek(context);
@@ -145,6 +154,7 @@ public class NowPlayingService extends MediaBrowserServiceCompat {
     if (action == null || action.isEmpty()) return data;
     data.put("action", action);
     if (seek != null) data.put("seekTime", seek);
+    if (id > 0L) data.put("id", id);
     // Lets the page drop a command that was queued long ago.
     if (queuedAt > 0L) data.put("ageMs", Math.max(0L, System.currentTimeMillis() - queuedAt));
     return data;

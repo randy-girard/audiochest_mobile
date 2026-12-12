@@ -48,6 +48,8 @@ export interface NowPlayingAction {
   seekOffset?: number;
   /** For a pending action: how long ago the native side queued it. */
   ageMs?: number;
+  /** Numbers each native command; every copy of one command carries the same id. */
+  id?: number;
 }
 
 interface NativeNowPlayingPlugin {
@@ -284,6 +286,25 @@ export function isExpiredPending(data: NowPlayingAction, maxAgeMs = PENDING_ACTI
   return typeof data.ageMs === 'number' && data.ageMs > maxAgeMs;
 }
 
+const REMEMBERED_COMMANDS = 50;
+
+/**
+ * Android sends each command to the page twice (plugin event and page bridge),
+ * and may queue it as pending too. In the background those copies can run
+ * seconds apart, so timing cannot tell a late copy from a second press; the id
+ * can. Returns true for the first copy of a command and false for the rest.
+ */
+export function createCommandFilter(): (id?: number | null) => boolean {
+  const seen: number[] = [];
+  return (id) => {
+    if (typeof id !== 'number') return true;
+    if (seen.includes(id)) return false;
+    seen.push(id);
+    if (seen.length > REMEMBERED_COMMANDS) seen.shift();
+    return true;
+  };
+}
+
 export function pullPendingNowPlaying(apply: (data: NowPlayingAction) => void): void {
   const plugin = nativePlugin();
   if (!plugin || typeof plugin.consumePendingAction !== 'function') return;
@@ -292,13 +313,18 @@ export function pullPendingNowPlaying(apply: (data: NowPlayingAction) => void): 
   }, () => undefined);
 }
 
-export function listenNativeNowPlaying(handlers: NowPlayingHandlers): () => void {
+export function listenNativeNowPlaying(
+  handlers: NowPlayingHandlers,
+  accept: (data: NowPlayingAction) => boolean = () => true,
+): () => void {
   const plugin = nativePlugin();
   if (!plugin || typeof plugin.addListener !== 'function') return () => undefined;
   const handle = plugin.addListener('action', (data) => {
-    dispatchNowPlayingAction(handlers, data || {});
+    if (accept(data || {})) dispatchNowPlayingAction(handlers, data || {});
   });
-  pullPendingNowPlaying((data) => dispatchNowPlayingAction(handlers, data));
+  pullPendingNowPlaying((data) => {
+    if (accept(data)) dispatchNowPlayingAction(handlers, data);
+  });
   return () => {
     try {
       if (handle && typeof handle.remove === 'function') handle.remove();

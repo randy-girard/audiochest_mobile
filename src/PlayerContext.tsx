@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import {
   applyWebMediaSession,
   bindWebMediaSession,
+  createCommandFilter,
   getMediaSession,
   isNativeAndroid,
   listenNativeNowPlaying,
@@ -1077,7 +1078,14 @@ export const PlayerProvider: React.FC = ({ children }) => {
         stop: () => { note({ action: 'stop', via }); proxy.stop(); },
       };
     };
-    const proxyFromAction = (action: string, seek: number | null, via = 'bridge') => {
+    const isFirstCopy = createCommandFilter();
+    const acceptCommand = (action: string, via: string, id?: number) => {
+      if (isFirstCopy(id)) return true;
+      logPlayback('remote-copy-ignored', { action, via });
+      return false;
+    };
+    const proxyFromAction = (action: string, seek: number | null, via = 'bridge', id?: number) => {
+      if (!acceptCommand(action, via, id)) return;
       const target = tagged(via);
       if (action === 'play') target.play();
       else if (action === 'pause') target.pause();
@@ -1090,11 +1098,14 @@ export const PlayerProvider: React.FC = ({ children }) => {
       else if (action === 'seekbackward') target.seekBy(-10);
     };
     const bridge = window as Window & {
-      __audiochestTransport?: (action: string, seek: number | null) => void;
+      __audiochestTransport?: (action: string, seek: number | null, id?: number) => void;
     };
-    bridge.__audiochestTransport = (action, seek) => proxyFromAction(action, seek, 'bridge');
+    bridge.__audiochestTransport = (action, seek, id) => proxyFromAction(action, seek, 'bridge', id);
     const unbindWeb = bindWebMediaSession(getMediaSession(), tagged('web'));
-    const unbindNative = listenNativeNowPlaying(tagged('plugin'));
+    const unbindNative = listenNativeNowPlaying(
+      tagged('plugin'),
+      (data) => acceptCommand(data.action || '', 'plugin', data.id),
+    );
     let unbindApp: (() => void) | undefined;
     try {
       const app = (Plugins as { App?: { addListener?: (event: string, cb: (state: { isActive: boolean }) => void) => { remove: () => void } } }).App;
@@ -1102,7 +1113,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
         const handle = app.addListener('appStateChange', (state) => {
           logPlayback('app', { active: state.isActive });
           persistSnapshotRef.current(true);
-          if (state.isActive) pullPendingNowPlaying((data) => proxyFromAction(data.action || '', data.seekTime == null ? null : data.seekTime, 'pending'));
+          if (state.isActive) pullPendingNowPlaying((data) => proxyFromAction(data.action || '', data.seekTime == null ? null : data.seekTime, 'pending', data.id));
           else syncNowPlayingRef.current(true);
         });
         unbindApp = () => {

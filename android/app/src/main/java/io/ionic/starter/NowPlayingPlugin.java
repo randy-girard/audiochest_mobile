@@ -50,15 +50,16 @@ public class NowPlayingPlugin extends Plugin {
     call.success(NowPlayingService.consumePendingAction(getContext()));
   }
 
-  static boolean deliver(final String action, final Double seekTime) {
+  static boolean deliver(final String action, final Double seekTime, final long id) {
     final NowPlayingPlugin plugin = instance;
     if (plugin == null) return false;
-    return plugin.deliverToPage(action, seekTime);
+    return plugin.deliverToPage(action, seekTime, id);
   }
 
-  private boolean deliverToPage(String action, Double seekTime) {
+  private boolean deliverToPage(String action, Double seekTime, long id) {
     JSObject data = new JSObject();
     data.put("action", action);
+    data.put("id", id);
     if (seekTime != null) data.put("seekTime", seekTime);
     if (!hasListeners("action")) return false;
     notifyListeners("action", data, false);
