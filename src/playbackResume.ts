@@ -1,3 +1,4 @@
+import { validQueuedFrom } from './playerUpNext';
 import { Track } from './types';
 
 export const PLAYBACK_SNAPSHOT_KEY = 'audiochest.playback';
@@ -18,7 +19,16 @@ export interface PlaybackSnapshot {
   wasPlaying: boolean;
   interrupted: boolean;
   history: number[];
+  /** Songs queued by hand to play next. */
+  upNext?: Track[];
+  /** Where the list carries on once the queued song at its end is done. */
+  queuedFrom?: number | null;
   updatedAt: number;
+}
+
+function validUpNext(value: unknown): Track[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item) => item && typeof item === 'object' && typeof item.id === 'number' && item.id > 0);
 }
 
 export function writePlaybackSnapshot(storage: StorageLike, snapshot: PlaybackSnapshot): void {
@@ -68,6 +78,8 @@ export function readPlaybackSnapshot(
       history: Array.isArray(data.history)
         ? data.history.filter((item) => Number.isInteger(item) && item >= 0)
         : [],
+      upNext: validUpNext(data.upNext),
+      queuedFrom: validQueuedFrom(data.queuedFrom, data.queue.length, index),
       updatedAt: data.updatedAt,
     };
   } catch (error) {
@@ -96,6 +108,8 @@ export function snapshotFromPlayer(input: {
   wasPlaying: boolean;
   interrupted: boolean;
   history?: number[];
+  upNext?: Track[];
+  queuedFrom?: number | null;
   updatedAt: number;
 }): PlaybackSnapshot | null {
   if (!input.sessionKey || !input.queue.length) return null;
@@ -111,6 +125,8 @@ export function snapshotFromPlayer(input: {
     history: Array.isArray(input.history)
       ? input.history.filter((item) => Number.isInteger(item) && item >= 0)
       : [],
+    upNext: validUpNext(input.upNext),
+    queuedFrom: validQueuedFrom(input.queuedFrom, input.queue.length, input.index),
     updatedAt: input.updatedAt,
   };
 }

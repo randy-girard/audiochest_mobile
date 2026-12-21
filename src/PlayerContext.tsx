@@ -17,6 +17,12 @@ import {
 } from './nowPlaying';
 import { RepeatMode, cycleRepeatMode, nextIndexOnEnd, sameTrackQueue } from './playerAdvance';
 import {
+  addToUpNext,
+  listWithoutQueued,
+  removeFromUpNext,
+  startQueuedTrack,
+} from './playerUpNext';
+import {
   applyPendingSeek as resolvePendingSeek,
   decideSongEnd,
   isDuplicateTransport,
@@ -90,6 +96,14 @@ interface PlayerContextValue {
   shuffle: boolean;
   repeat: RepeatMode;
   playTracks: (tracks: Track[], startIndex?: number) => void;
+  /** Songs queued by hand; they play before the list carries on. */
+  upNext: Track[];
+  /** The current song came from Up next rather than the list being played. */
+  playingFromUpNext: boolean;
+  /** Queue a song after the others, or (playNext) before them. */
+  addToQueue: (track: Track, playNext?: boolean) => void;
+  removeFromQueue: (position: number) => void;
+  clearQueue: () => void;
   toggle: () => void;
   next: () => void;
   prev: () => void;
@@ -121,6 +135,12 @@ export const PlayerProvider: React.FC = ({ children }) => {
   const repeatRef = useRef(repeat);
   const playedRef = useRef<Set<number>>(new Set());
   const historyRef = useRef<number[]>([]);
+  const [upNext, setUpNext] = useState<Track[]>([]);
+  const upNextRef = useRef<Track[]>([]);
+  // Set while a song from Up next plays (appended to the list): the list
+  // position to carry on from afterwards.
+  const queuedFromRef = useRef<number | null>(null);
+  const [playingFromUpNext, setPlayingFromUpNext] = useState(false);
   const loadRef = useRef<(tracks: Track[], start: number, autoplay: boolean, position?: number) => void>(() => undefined);
   const handlersRef = useRef<NowPlayingHandlers>({
     play: () => undefined,
@@ -211,6 +231,8 @@ export const PlayerProvider: React.FC = ({ children }) => {
       wasPlaying: sessionRef.current.wantPlaying || interruptedRef.current,
       interrupted: interruptedRef.current,
       history: historyRef.current,
+      upNext: upNextRef.current,
+      queuedFrom: queuedFromRef.current,
       updatedAt: now,
     });
     if (!snapshot) return;
@@ -345,6 +367,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     setDuration(0);
     queueRef.current = playable;
     indexRef.current = start;
+    setPlayingFromUpNext(queuedFromRef.current != null);
     playedRef.current.add(track.id);
     dispatchRef.current(effects);
     persistSnapshotRef.current(true);
@@ -368,27 +391,51 @@ export const PlayerProvider: React.FC = ({ children }) => {
     dispatchRef.current(sessionRef.current.requestPlay(Date.now()));
   }, []);
 
+  const setUpNextList = useCallback((list: Track[]) => {
+    upNextRef.current = list;
+    setUpNext(list);
+  }, []);
+
   const playNextFrom = useCallback((fromIndex: number, fromEnded = false) => {
-    const items = queueRef.current.filter((track) => track.id);
-    if (!items.length) return;
+    const all = queueRef.current.filter((track) => track.id);
+    if (!all.length) return;
     if (fromEnded && repeatRef.current === 'one') {
       replayCurrent();
       return;
     }
+    const queuedFrom = queuedFromRef.current != null && fromIndex === all.length - 1 ? queuedFromRef.current : null;
+    // Songs queued by hand come first, whatever shuffle and repeat say.
+    const queued = startQueuedTrack({ list: all, index: fromIndex, queuedFrom, upNext: upNextRef.current });
+    if (queued) {
+      logPlayback(fromEnded ? 'advance-after-end' : 'advance-next', {
+        from: fromIndex,
+        to: queued.index,
+        upNext: true,
+      });
+      if (queuedFrom == null) historyRef.current = pushPlayHistory(historyRef.current, fromIndex);
+      lastAutoAdvanceAt.current = fromEnded ? Date.now() : 0;
+      queuedFromRef.current = queued.queuedFrom;
+      setUpNextList(queued.upNext);
+      loadRef.current(queued.list, queued.index, true);
+      return;
+    }
+    // Back from Up next: carry on in the list from where it was left.
+    const items = listWithoutQueued(all, queuedFrom);
+    const from = queuedFrom == null ? fromIndex : queuedFrom;
     // Pressing Next always moves on and wraps around, whatever the repeat mode;
     // a song ending on its own follows the repeat mode.
     const repeatMode: RepeatMode = fromEnded ? repeatRef.current : 'all';
     if (shuffleRef.current && repeatMode === 'all') {
-      const hasUnplayed = items.some((track, i) => i !== fromIndex && !playedRef.current.has(track.id));
+      const hasUnplayed = items.some((track, i) => i !== from && !playedRef.current.has(track.id));
       // Starting a new cycle: the song that just played counts as played in
       // it, so it cannot come straight back.
-      if (!hasUnplayed) playedRef.current = new Set(items[fromIndex] ? [items[fromIndex].id] : []);
+      if (!hasUnplayed) playedRef.current = new Set(all[fromIndex] ? [all[fromIndex].id] : []);
     }
     // Next and automatic advance share one shuffle pool, so every song in the
     // queue plays once before any song repeats.
     const nextIndex = nextIndexOnEnd({
       length: items.length,
-      current: fromIndex,
+      current: from,
       ids: items.map((track) => track.id),
       playedIds: Array.from(playedRef.current),
       shuffle: shuffleRef.current,
@@ -402,15 +449,16 @@ export const PlayerProvider: React.FC = ({ children }) => {
       return;
     }
     logPlayback(fromEnded ? 'advance-after-end' : 'advance-next', {
-      from: fromIndex,
+      from,
       to: nextIndex,
       shuffle: shuffleRef.current,
       repeat: repeatMode,
     });
-    historyRef.current = pushPlayHistory(historyRef.current, fromIndex);
+    historyRef.current = pushPlayHistory(historyRef.current, from);
     lastAutoAdvanceAt.current = fromEnded ? Date.now() : 0;
+    queuedFromRef.current = null;
     loadRef.current(items, nextIndex, true);
-  }, [replayCurrent]);
+  }, [replayCurrent, setUpNextList]);
 
   useEffect(() => {
     const audio = new Audio();
@@ -626,25 +674,55 @@ export const PlayerProvider: React.FC = ({ children }) => {
     const snapshot = readPlaybackSnapshot(window.localStorage, key);
     if (!snapshot) return false;
     logPlayback('restore', { index: snapshot.index, autoplay });
+    // Set before loading, which saves the snapshot again straight away.
+    queuedFromRef.current = snapshot.queuedFrom == null ? null : snapshot.queuedFrom;
+    setUpNextList(snapshot.upNext || []);
     loadRef.current(snapshot.queue, snapshot.index, autoplay, resumePosition(snapshot));
     historyRef.current = snapshot.history || [];
     interruptedRef.current = autoplay ? false : snapshot.interrupted;
     restoredKeyRef.current = key;
     return true;
-  }, []);
+  }, [setUpNextList]);
 
   const playTracks = useCallback((tracks: Track[], startIndex = 0) => {
     const playable = tracks.filter((track) => track.id);
-    if (sameTrackQueue(queueRef.current, playable) && indexRef.current !== startIndex) {
-      historyRef.current = pushPlayHistory(historyRef.current, indexRef.current);
-    } else if (!sameTrackQueue(queueRef.current, playable)) {
+    // Compare with the list itself, not a song from Up next appended to it.
+    const queuedFrom = queuedFromRef.current;
+    const list = listWithoutQueued(queueRef.current, queuedFrom);
+    const from = queuedFrom == null ? indexRef.current : queuedFrom;
+    if (sameTrackQueue(list, playable) && from !== startIndex) {
+      historyRef.current = pushPlayHistory(historyRef.current, from);
+    } else if (!sameTrackQueue(list, playable)) {
       historyRef.current = [];
     }
+    queuedFromRef.current = null;
     playedRef.current = new Set();
     pendingPlayRef.current = false;
     logPlayback('pick', { index: startIndex });
     load(playable, startIndex, true);
   }, [load]);
+
+  const addToQueue = useCallback((track: Track, playNext = false) => {
+    if (!track || !track.id) return;
+    // With nothing loaded there is nothing to queue behind: just play it.
+    if (!queueRef.current.length) {
+      playTracks([track], 0);
+      return;
+    }
+    setUpNextList(addToUpNext(upNextRef.current, track, playNext));
+    logPlayback('queue-add', { id: track.id, next: playNext, size: upNextRef.current.length });
+    persistSnapshotRef.current(true);
+  }, [playTracks, setUpNextList]);
+
+  const removeFromQueue = useCallback((position: number) => {
+    setUpNextList(removeFromUpNext(upNextRef.current, position));
+    persistSnapshotRef.current(true);
+  }, [setUpNextList]);
+
+  const clearQueue = useCallback(() => {
+    setUpNextList([]);
+    persistSnapshotRef.current(true);
+  }, [setUpNextList]);
 
   const play = useCallback(() => {
     const audio = audioRef.current;
@@ -805,6 +883,16 @@ export const PlayerProvider: React.FC = ({ children }) => {
       return;
     }
     if (!items.length) return;
+    const queuedFrom = queuedFromRef.current;
+    if (queuedFrom != null && indexRef.current === items.length - 1) {
+      // Back from a song out of Up next to the list song it interrupted.
+      const history = historyRef.current;
+      if (history.length && history[history.length - 1] === queuedFrom) historyRef.current = history.slice(0, -1);
+      queuedFromRef.current = null;
+      logPlayback('previous', { from: indexRef.current, to: queuedFrom, upNext: true });
+      load(listWithoutQueued(items, queuedFrom), queuedFrom, true);
+      return;
+    }
     historyRef.current = action.history;
     logPlayback('previous', { from: indexRef.current, to: action.index });
     load(items, action.index, true);
@@ -898,11 +986,14 @@ export const PlayerProvider: React.FC = ({ children }) => {
     indexRef.current = 0;
     playedRef.current = new Set();
     historyRef.current = [];
+    queuedFromRef.current = null;
+    setPlayingFromUpNext(false);
+    setUpNextList([]);
     pendingPlayRef.current = false;
     pendingRemoteRef.current = null;
     clearPlaybackSnapshot(window.localStorage);
     syncNowPlayingRef.current(true);
-  }, [clearPlayRetry, clearStallWatch]);
+  }, [clearPlayRetry, clearStallWatch, setUpNextList]);
 
   useEffect(() => {
     if (!sessionKey) {
@@ -1147,6 +1238,11 @@ export const PlayerProvider: React.FC = ({ children }) => {
     shuffle,
     repeat,
     playTracks,
+    upNext,
+    playingFromUpNext,
+    addToQueue,
+    removeFromQueue,
+    clearQueue,
     toggle,
     next,
     prev,
@@ -1156,7 +1252,7 @@ export const PlayerProvider: React.FC = ({ children }) => {
     stop,
     playbackError,
     dismissPlaybackError,
-  }), [queue, index, playing, current, currentTime, duration, shuffle, repeat, playTracks, toggle, next, prev, seek, toggleShuffle, cycleRepeat, stop, playbackError, dismissPlaybackError]);
+  }), [queue, index, playing, current, currentTime, duration, shuffle, repeat, playTracks, upNext, playingFromUpNext, addToQueue, removeFromQueue, clearQueue, toggle, next, prev, seek, toggleShuffle, cycleRepeat, stop, playbackError, dismissPlaybackError]);
 
   return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
 };

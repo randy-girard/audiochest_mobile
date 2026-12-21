@@ -44,7 +44,39 @@ describe('playback resume snapshot', () => {
     const storage = memory();
     const saved = snapshot();
     writePlaybackSnapshot(storage, saved);
-    expect(readPlaybackSnapshot(storage, saved.sessionKey, saved.updatedAt + 1000)).toEqual(saved);
+    // A snapshot saved before Up next existed reads back with an empty one.
+    expect(readPlaybackSnapshot(storage, saved.sessionKey, saved.updatedAt + 1000)).toEqual({
+      ...saved,
+      upNext: [],
+      queuedFrom: null,
+    });
+  });
+
+  it('round-trips Up next and the place the list carries on from', () => {
+    const storage = memory();
+    const base = snapshot();
+    const queue = base.queue.concat({ id: 99, title: 'Queued' });
+    const saved = snapshotFromPlayer({
+      ...base,
+      queue,
+      index: queue.length - 1,
+      upNext: [{ id: 98, title: 'Later' }],
+      queuedFrom: 0,
+    });
+    expect(saved).not.toBeNull();
+    writePlaybackSnapshot(storage, saved!);
+    const read = readPlaybackSnapshot(storage, base.sessionKey, base.updatedAt + 1000);
+    expect(read && read.upNext).toEqual([{ id: 98, title: 'Later' }]);
+    expect(read && read.queuedFrom).toBe(0);
+  });
+
+  it('drops a saved place that no longer fits the saved list', () => {
+    const storage = memory();
+    const base = snapshot();
+    storage.setItem(PLAYBACK_SNAPSHOT_KEY, JSON.stringify({ ...base, index: 0, queuedFrom: 5, upNext: 'bad' }));
+    const read = readPlaybackSnapshot(storage, base.sessionKey, base.updatedAt + 1000);
+    expect(read && read.queuedFrom).toBeNull();
+    expect(read && read.upNext).toEqual([]);
   });
 
   it('ignores another account or an empty queue', () => {

@@ -1,6 +1,6 @@
 /* eslint-disable no-loop-func, no-await-in-loop */
 import React from 'react';
-import { act, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { PlayerProvider, usePlayer } from './PlayerContext';
 import { Track } from './types';
 
@@ -1253,5 +1253,165 @@ describe('PlayerProvider when the two copies of a command arrive far apart', () 
     await run(next.bridge);
     await listen(5);
     expect(media.sources).toEqual([1, 2]);
+  });
+});
+
+describe('PlayerProvider with songs added to Up next', () => {
+  const extra = (id: number): Track => ({ id, title: `Queued ${id}` });
+
+  async function queue(track: Track, playNext = false) {
+    await act(async () => {
+      player.addToQueue(track, playNext);
+    });
+  }
+
+  async function pressNext() {
+    tick(2000);
+    await act(async () => {
+      player.next();
+    });
+    await listen(5);
+  }
+
+  it('plays queued songs when the current one ends, then carries on in the list', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    await queue(extra(9));
+    await queue(extra(8));
+    await listenToEnd();
+    await listenToEnd();
+    await listenToEnd();
+    await listen(5);
+    expect(media.sources).toEqual([1, 9, 8, 2]);
+    expect(player.upNext).toEqual([]);
+    expect(player.queue.map((track) => track.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('plays a song queued with play next before the others', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    await queue(extra(9));
+    await queue(extra(8), true);
+    expect(player.upNext.map((track) => track.id)).toEqual([8, 9]);
+    await pressNext();
+    await pressNext();
+    await pressNext();
+    expect(media.sources).toEqual([1, 8, 9, 2]);
+  });
+
+  it('goes back to random songs from the list after the queue when shuffle is on', async () => {
+    await start(6, { shuffle: true, repeat: 'all' });
+    await listen(30);
+    const first = media.trackId;
+    await queue(extra(9));
+    await listenToEnd();
+    expect(media.trackId).toBe(9);
+    expect(player.playingFromUpNext).toBe(true);
+    for (let i = 0; i < 5; i += 1) await listenToEnd();
+    const afterQueue = media.sources.slice(2);
+    // Every other song in the list plays once, without the first one coming back.
+    expect(afterQueue).toHaveLength(5);
+    expect(new Set(afterQueue).size).toBe(5);
+    expect(afterQueue).not.toContain(first);
+    expect(afterQueue).not.toContain(9);
+    expect(player.playingFromUpNext).toBe(false);
+  });
+
+  it('still plays the queue at the end of the list with repeat off', async () => {
+    await start(2, { shuffle: false, repeat: 'off' });
+    await listenToEnd();
+    expect(media.trackId).toBe(2);
+    await queue(extra(9));
+    await listenToEnd();
+    await listen(5);
+    expect(media.sources).toEqual([1, 2, 9]);
+    await listenToEnd();
+    expect(media.sources).toEqual([1, 2, 9]);
+    expect(media.paused).toBe(true);
+  });
+
+  it('goes back to the song the queue interrupted on Previous', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listenToEnd();
+    expect(media.trackId).toBe(2);
+    await queue(extra(9));
+    tick(2000);
+    await act(async () => {
+      player.next();
+    });
+    await listen(1);
+    expect(media.trackId).toBe(9);
+    await act(async () => {
+      player.prev();
+    });
+    await listen(5);
+    expect(media.trackId).toBe(2);
+    expect(player.queue.map((track) => track.id)).toEqual([1, 2, 3, 4, 5]);
+    await pressNext();
+    expect(media.trackId).toBe(3);
+  });
+
+  it('keeps the queue when another song is picked from a list', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    await queue(extra(9));
+    await act(async () => {
+      player.playTracks(tracks(5), 3);
+    });
+    await listen(30);
+    expect(media.trackId).toBe(4);
+    await pressNext();
+    expect(media.trackId).toBe(9);
+  });
+
+  it('starts a queued song straight away when nothing is playing', async () => {
+    render(<PlayerProvider><Probe /></PlayerProvider>);
+    await flush();
+    await queue(extra(9));
+    await listen(5);
+    expect(media.sources).toEqual([9]);
+    expect(player.upNext).toEqual([]);
+  });
+
+  it('can remove a song from the queue or clear it', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listen(30);
+    await queue(extra(9));
+    await queue(extra(8));
+    await queue(extra(7));
+    await act(async () => {
+      player.removeFromQueue(1);
+    });
+    expect(player.upNext.map((track) => track.id)).toEqual([9, 7]);
+    await act(async () => {
+      player.clearQueue();
+    });
+    await pressNext();
+    expect(media.sources).toEqual([1, 2]);
+  });
+
+  it('keeps Up next and the place in the list after the app restarts', async () => {
+    await start(5, { shuffle: false, repeat: 'all' });
+    await listenToEnd();
+    await queue(extra(9));
+    await queue(extra(8));
+    await pressNext();
+    expect(media.trackId).toBe(9);
+    await listen(30);
+    cleanup();
+
+    media = new FakeMedia();
+    render(<PlayerProvider><Probe /></PlayerProvider>);
+    await flush();
+    await listen(1);
+    expect(media.trackId).toBe(9);
+    expect(player.upNext.map((track) => track.id)).toEqual([8]);
+    await act(async () => {
+      player.toggle();
+    });
+    await listenToEnd();
+    await listenToEnd();
+    await listen(5);
+    expect(media.sources).toEqual([9, 8, 3]);
   });
 });
