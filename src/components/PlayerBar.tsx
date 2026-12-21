@@ -1,8 +1,9 @@
 import { IonButton, IonIcon, IonToast } from '@ionic/react';
-import { pause, play, playSkipBack, playSkipForward, repeat, shuffle } from 'ionicons/icons';
+import { listOutline, pause, play, playSkipBack, playSkipForward, repeat, shuffle } from 'ionicons/icons';
 import React, { useLayoutEffect, useState } from 'react';
 import { usePlayer } from '../PlayerContext';
 import { formatTime } from '../utils';
+import UpNextModal from './UpNextModal';
 
 function repeatLabel(mode: 'off' | 'all' | 'one'): string {
   if (mode === 'one') return 'Repeat this song';
@@ -14,6 +15,7 @@ const PlayerBar: React.FC = () => {
   const player = usePlayer();
   const [preview, setPreview] = useState<number | null>(null);
   const [tabOffset, setTabOffset] = useState<number | null>(null);
+  const [showUpNext, setShowUpNext] = useState(false);
 
   useLayoutEffect(() => {
     let resizeObserver: ResizeObserver | null = null;
@@ -93,8 +95,22 @@ const PlayerBar: React.FC = () => {
         buttons={[{ text: 'Dismiss', role: 'cancel' }]}
         onDidDismiss={player.dismissPlaybackError}
       />
+      <UpNextModal isOpen={showUpNext} onClose={() => setShowUpNext(false)} />
       <div className="player-bar-inner">
-        <div className="player-title">{player.title}</div>
+        <div className="player-title-row">
+          <div className="player-title">{player.title}</div>
+          <IonButton
+            fill="clear"
+            size="small"
+            className="player-up-next"
+            color={player.upNext.length ? 'primary' : 'medium'}
+            onClick={() => setShowUpNext(true)}
+            aria-label={player.upNext.length ? `Up next, ${player.upNext.length} queued` : 'Up next'}
+          >
+            <IonIcon slot="icon-only" icon={listOutline} />
+            {player.upNext.length ? <span className="player-up-next-count">{player.upNext.length}</span> : null}
+          </IonButton>
+        </div>
         <div className="player-progress">
           <span className="player-time">{formatTime(value)}</span>
           <input

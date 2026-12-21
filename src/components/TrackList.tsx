@@ -14,6 +14,7 @@ import {
   IonModal,
   IonTitle,
   IonToolbar,
+  useIonActionSheet,
   useIonAlert,
   useIonToast,
   useIonViewDidEnter,
@@ -21,6 +22,7 @@ import {
 import { pause, playOutline } from 'ionicons/icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../AuthContext';
+import { useLongPress } from '../longPress';
 import { usePlayer } from '../PlayerContext';
 import { sameTrackQueue } from '../playerAdvance';
 import { schedulePlayingTrackScroll, scrollPlayingTrackIntoView } from '../trackScroll';
@@ -41,6 +43,29 @@ const TrackList: React.FC<TrackListProps> = ({ tracks, empty, onReload, confirmM
   const player = usePlayer();
   const [presentAlert] = useIonAlert();
   const [presentToast] = useIonToast();
+  const [presentActions] = useIonActionSheet();
+  const press = useLongPress<Track>((track) => {
+    presentActions({
+      header: displayTitle(track),
+      buttons: [
+        {
+          text: 'Play next',
+          handler: () => {
+            player.addToQueue(track, true);
+            presentToast({ message: 'Playing next.', duration: 1400, color: 'medium' });
+          },
+        },
+        {
+          text: 'Add to queue',
+          handler: () => {
+            player.addToQueue(track);
+            presentToast({ message: 'Added to queue.', duration: 1400, color: 'medium' });
+          },
+        },
+        { text: 'Cancel', role: 'cancel' },
+      ],
+    });
+  });
   const [editing, setEditing] = useState<Track | null>(null);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [form, setForm] = useState({
@@ -59,7 +84,7 @@ const TrackList: React.FC<TrackListProps> = ({ tracks, empty, onReload, confirmM
   const playAt = (index: number) => {
     const track = tracks[index];
     const isCurrent = player.current?.id === track.id;
-    if (isCurrent && sameTrackQueue(player.queue, tracks)) {
+    if (isCurrent && (player.playingFromUpNext || sameTrackQueue(player.queue, tracks))) {
       player.toggle();
       return;
     }
@@ -171,9 +196,12 @@ const TrackList: React.FC<TrackListProps> = ({ tracks, empty, onReload, confirmM
               data-playing-track={isCurrent ? 'true' : undefined}
               data-track-id={String(track.id)}
               aria-current={isCurrent ? 'true' : undefined}
+              {...press.bind(track)}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
+                // Holding the row opened the queue menu; do not also play it.
+                if (press.consumeClick()) return;
                 playAt(index);
               }}
             >

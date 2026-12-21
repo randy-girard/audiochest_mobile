@@ -90,6 +90,47 @@ ion-tab-bar {
   padding: 8px 10px 6px;
 }
 
+.player-title-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.player-title-row .player-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.player-up-next {
+  position: relative;
+  margin: -6px 0;
+  --padding-start: 6px;
+  --padding-end: 6px;
+}
+
+.player-up-next-count {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 15px;
+  padding: 1px 3px;
+  border-radius: 8px;
+  background: var(--ion-color-primary);
+  color: var(--ion-color-primary-contrast);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Holding a song opens the queue menu, not the browser's text selection. */
+.track-list ion-item {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .player-title {
   display: block;
   padding: 0 6px;
