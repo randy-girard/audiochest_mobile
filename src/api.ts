@@ -102,8 +102,11 @@ export class ApiClient {
     return this.get(`/playlists/${id}.json`);
   }
 
-  createPlaylist(name: string, youtubeUrl = ''): Promise<Playlist> {
-    return this.send('POST', '/playlists.json', { playlist: { name, youtube_url: youtubeUrl } });
+  /** `trackIds` starts the playlist with those songs, in order. */
+  createPlaylist(name: string, youtubeUrl = '', trackIds: number[] = []): Promise<Playlist> {
+    const playlist: Record<string, unknown> = { name, youtube_url: youtubeUrl };
+    if (trackIds.length) playlist.track_ids = trackIds;
+    return this.send('POST', '/playlists.json', { playlist });
   }
 
   updatePlaylist(id: number, name: string, youtubeUrl = ''): Promise<Playlist> {

@@ -45,6 +45,20 @@ export function startQueuedTrack(input: {
   };
 }
 
+/**
+ * The songs a playlist made from the queue should hold: the song playing now
+ * when it came from Up next, then the songs still queued. A song queued twice
+ * is kept once, where it first appears.
+ */
+export function queueTrackIds(input: { current?: Track; playingFromUpNext: boolean; upNext: Track[] }): number[] {
+  const tracks = input.playingFromUpNext && input.current ? [input.current].concat(input.upNext) : input.upNext;
+  const ids: number[] = [];
+  tracks.forEach((track) => {
+    if (track && track.id && !ids.includes(track.id)) ids.push(track.id);
+  });
+  return ids;
+}
+
 /** Whether a saved `queuedFrom` still fits the saved list and position. */
 export function validQueuedFrom(queuedFrom: unknown, queueLength: number, index: number): number | null {
   if (typeof queuedFrom !== 'number' || !Number.isInteger(queuedFrom)) return null;

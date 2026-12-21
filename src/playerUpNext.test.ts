@@ -1,6 +1,7 @@
 import {
   addToUpNext,
   listWithoutQueued,
+  queueTrackIds,
   removeFromUpNext,
   startQueuedTrack,
   validQueuedFrom,
@@ -78,5 +79,16 @@ describe('validQueuedFrom', () => {
     expect(validQueuedFrom(1, 4, 2)).toBeNull();
     expect(validQueuedFrom(0, 1, 0)).toBeNull();
     expect(validQueuedFrom(1.5, 4, 3)).toBeNull();
+  });
+});
+
+describe('queueTrackIds', () => {
+  it('keeps the playing song when it came from the queue, then the queued songs once each', () => {
+    expect(queueTrackIds({ current: track(5), playingFromUpNext: true, upNext: [track(6), track(5), track(7)] }))
+      .toEqual([5, 6, 7]);
+  });
+
+  it('leaves out a playing song that came from the list', () => {
+    expect(queueTrackIds({ current: track(5), playingFromUpNext: false, upNext: [track(6)] })).toEqual([6]);
   });
 });

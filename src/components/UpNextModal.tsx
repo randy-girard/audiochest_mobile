@@ -11,11 +11,15 @@ import {
   IonModal,
   IonTitle,
   IonToolbar,
+  useIonAlert,
+  useIonToast,
 } from '@ionic/react';
 import { closeCircleOutline } from 'ionicons/icons';
 import React from 'react';
+import { useAuth } from '../AuthContext';
 import { usePlayer } from '../PlayerContext';
-import { displayTitle } from '../utils';
+import { queueTrackIds } from '../playerUpNext';
+import { displayTitle, errorMessage } from '../utils';
 
 interface UpNextModalProps {
   isOpen: boolean;
@@ -25,6 +29,52 @@ interface UpNextModalProps {
 const UpNextModal: React.FC<UpNextModalProps> = ({ isOpen, onClose }) => {
   const player = usePlayer();
   const current = player.current;
+  const { wrap } = useAuth();
+  const [presentAlert] = useIonAlert();
+  const [presentToast] = useIonToast();
+  const songIds = queueTrackIds({ current, playingFromUpNext: player.playingFromUpNext, upNext: player.upNext });
+
+  const saveAsPlaylist = () => {
+    const ids = songIds;
+    if (!ids.length) return;
+    presentAlert({
+      header: 'Save as playlist',
+      message: `${ids.length} ${ids.length === 1 ? 'song' : 'songs'} from the queue.`,
+      inputs: [{ name: 'name', placeholder: 'Playlist name' }],
+      buttons: [
+        { text: 'Cancel', role: 'cancel' },
+        {
+          text: 'Save',
+          handler: (data: { name?: string }) => {
+            const name = String((data && data.name) || '').trim();
+            if (!name) {
+              presentToast({ message: 'Give the playlist a name.', duration: 2000, color: 'warning' });
+              return false;
+            }
+            void (async () => {
+              try {
+                const created = await wrap((api) => api.createPlaylist(name, '', ids));
+                if (!created) return;
+                if (typeof created.track_count === 'number' && created.track_count < ids.length) {
+                  // An older server makes the playlist but ignores the songs.
+                  presentToast({
+                    message: `Made “${name}”, but the server did not add the songs. Update the server and try again.`,
+                    duration: 4000,
+                    color: 'warning',
+                  });
+                  return;
+                }
+                presentToast({ message: `Saved “${name}”.`, duration: 1800, color: 'success' });
+              } catch (error) {
+                presentToast({ message: errorMessage(error), duration: 2800, color: 'danger' });
+              }
+            })();
+            return true;
+          },
+        },
+      ],
+    });
+  };
 
   return (
     <IonModal isOpen={isOpen} onDidDismiss={onClose}>
@@ -79,6 +129,11 @@ const UpNextModal: React.FC<UpNextModalProps> = ({ isOpen, onClose }) => {
             </IonItem>
           )}
         </IonList>
+        <div className="ion-padding">
+          <IonButton expand="block" fill="outline" onClick={saveAsPlaylist} disabled={!songIds.length || undefined}>
+            Save as playlist
+          </IonButton>
+        </div>
       </IonContent>
     </IonModal>
   );
